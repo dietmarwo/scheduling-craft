@@ -39,6 +39,8 @@ The first upload creates the project on PyPI and turns the pending publisher int
    ```
 
    The pull request runs the same checks in `test.yml`, the optional backends, and the complete `python-release.yml` without the upload.
+   Clippy and rustfmt run on a pinned toolchain (1.97.0 in `test.yml`); the tests also run on Rust 1.90.0 and current stable.
+   Newer Clippy releases add lints, so raise the pin in its own change and fix what it reports there.
 
 2. **Write the changelog entry** with the date of the tag, and move `[Unreleased]` items into it. Update the compare links at the bottom.
 
