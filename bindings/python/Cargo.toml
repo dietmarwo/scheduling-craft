@@ -1,0 +1,13 @@
+[package]
+name="scheduling-craft-python"
+version="0.1.0-alpha.4"
+edition="2021"
+publish=false
+[lib]
+name="_native"
+crate-type=["cdylib"]
+test=false
+doctest=false
+[dependencies]
+scheduling-craft={path="../.."}
+pyo3={version="0.30.1", features=["abi3-py310", "extension-module"]}
