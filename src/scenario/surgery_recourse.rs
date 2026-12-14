@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 const EPS: f64 = 1e-8;
+/// Largest total number of rooms across all suites.
+pub const MAX_ROOMS: usize = 1_000_000;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -58,7 +60,10 @@ pub fn validate(p: &Problem) -> Result<(), String> {
         {
             return Err("invalid suite capacity, day or opening costs");
         }
-        count.checked_add(suite.rooms).ok_or("room count overflows")
+        count
+            .checked_add(suite.rooms)
+            .filter(|&total| total <= MAX_ROOMS)
+            .ok_or("the suites may hold at most 1,000,000 rooms in total")
     })?;
     for patient in &p.patients {
         if patient.scheduling_costs.len() != p.days
@@ -546,6 +551,19 @@ mod tests {
         assert_eq!(s.assignment, vec![Some(0), Some(0)]);
         assert_eq!(s.performed, vec![vec![true, true], vec![true, false]]);
         assert_eq!(check(&p, &s).unwrap(), -20.5);
+    }
+
+    #[test]
+    fn rejects_room_counts_that_cannot_be_allocated() {
+        let mut p = example();
+        p.suites[0].rooms = 1_000_000_000_000_000_000;
+        assert!(validate(&p).is_err());
+        assert!(solve(&p, None, &mut Budget::new(1.0, 100, 0)).is_err());
+        p.suites[0].rooms = MAX_ROOMS;
+        assert!(validate(&p).is_ok());
+        p.suites.push(p.suites[0].clone());
+        p.suites[1].rooms = 1;
+        assert!(validate(&p).is_err());
     }
 
     #[test]

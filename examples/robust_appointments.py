@@ -25,12 +25,21 @@ def example():
 
 
 if __name__ == "__main__":
-    from scheduling_craft.robust_appointments_opt import solve
-
     problem = example()
-    result = solve(problem, seconds=3)
-    assert result is not None
-    solution, objective = result
-    audit = sc.check(problem, solution)
-    assert audit.feasible and abs(audit.objective - objective) < 1e-8
-    print(f"Robust cost {audit.objective:.2f}")
+    try:
+        from scheduling_craft.robust_appointments_opt import solve
+    except ImportError:
+        # Without the mip extra, the native constructor builds a checked witness.
+        native = sc.solve(problem, limits=sc.Limits(seconds=1))
+        assert native.solution is not None
+        audit = sc.check(problem, native.solution)
+        assert audit.feasible
+        print(f"Native witness cost {audit.objective:.2f}; "
+              "install scheduling-craft[mip] for the LP repair")
+    else:
+        result = solve(problem, seconds=3)
+        assert result is not None
+        solution, objective = result
+        audit = sc.check(problem, solution)
+        assert audit.feasible and abs(audit.objective - objective) < 1e-8
+        print(f"Robust cost {audit.objective:.2f}")

@@ -304,8 +304,8 @@ fn price(
             }
         }
         if let Some((_, _, return_taxi, _)) = finish(p, d, t.arrival_station, t.arrival) {
-            for state in 0..2 {
-                if let Some(label) = labels[j][state] {
+            for (state, slot) in labels[j].iter().enumerate() {
+                if let Some(label) = slot {
                     let cost = label.cost
                         + p.duty_change_cost
                         + if state != 0 || return_taxi {
