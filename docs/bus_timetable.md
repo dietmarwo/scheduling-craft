@@ -1,0 +1,9 @@
+# Integrated timetable and single-depot vehicle scheduling
+
+[Run the example](../examples/bus_timetable.py). Each potential service has a zero-based line and terminal indices, absolute departure, main-stop and arrival times, and flags for the first and last eligible windows. Use the same integer time unit for all movement and dwell times. Headway targets and bounds can be fractional. Lines must have strictly increasing main-stop times within each selected chain. The returned routes contain zero-based indices into the supplied trip list.
+
+The objective adds squared headway deviation to the weighted fleet cost. Each vehicle pays one deployment, the first pull-out and last pull-in. A connection at a common terminal pays waiting beyond minimum dwell and must respect maximum dwell. Connections across terminals pay both depot legs and require the specified depot stop. The checker reconstructs all selected line chains from routes and rejects duplicates.
+
+[Carosi et al.](https://doi.org/10.1016/j.trb.2019.07.004) motivate coupling timetable selection with vehicle costs. This implementation searches a different family of candidate paths. A per-trip price biases a shortest path for each line. A second dynamic program coordinates opposite directions where simultaneous departures permit alternating vehicles. Insertion, deletion and replacement moves rebuild the assignment. For a fixed timetable, matching compatible links by their savings relative to separate vehicles yields a minimum-cost path cover. The alternating exchanges can displace earlier links. The graph is acyclic because every trip has positive duration. The matching is abandoned above four million positive links. The search retains a checked timetable.
+
+The solver assumes an unlimited depot fleet and makes no global timetable optimality claim.

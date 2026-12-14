@@ -1,0 +1,183 @@
+"""Public scheduling API. All default model validation and search runs in Rust."""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, fields
+import json
+from math import isfinite
+from time import perf_counter
+from typing import Any
+
+from . import _native, energy, parallel, project, roster, shop, transit, scenario, terminal
+from ._native import Cancellation as Cancellation
+
+__version__ = _native.__version__
+if __version__ != "0.1.0-alpha.4":
+    raise ImportError(f"Stale scheduling-craft extension {__version__}. Reinstall the matching wheel.")
+Problem = (parallel.LoadBalance | parallel.WeightedTardiness | shop.JobShop |
+           project.MultimodeRCPSP | roster.DutyPartition | roster.NurseScheduling |
+           energy.UnitCommitment | parallel.WeightedCompletion |
+           parallel.LateJobs | parallel.Batch | parallel.CompactTardiness |
+           shop.FlowShop | shop.NoWait | shop.Flexible |
+           project.PeakCost |
+           project.CalendarProject |
+           project.LagPacking |
+           project.LineBalance |
+           project.ULine |
+           project.OrderWindows |
+           project.LotSizing |
+           roster.CrewRecovery |
+           roster.CrewRoster |
+           roster.PersonalRoster |
+           roster.ShiftRoster |
+           transit.DepotRoutes |
+           transit.RailTimetable |
+           transit.BusTimetable |
+           transit.VehicleCrew |
+           scenario.ScenarioAssignment |
+           scenario.Surgery |
+           scenario.SurgeryRecourse |
+           scenario.RobustAppointments |
+           terminal.Baggage |
+           terminal.CraneProfile |
+           terminal.CyclicBerth |
+           terminal.QuayCalls |
+           terminal.Gantry |
+           terminal.LockQuay |
+           terminal.AirTraffic |
+           energy.CommonCommitment |
+           energy.TreeProfit)
+Solution = dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Limits:
+    """One cooperative deadline. Each independent worker has its own work limit."""
+    seconds: float = 1.0
+    max_moves: int = 1_000_000
+    seed: int = 41
+    workers: int = 1
+
+    def __post_init__(self) -> None:
+        if type(self.seconds) not in (int, float) or not isfinite(self.seconds) or self.seconds < 0:
+            raise ValueError("seconds must be finite and nonnegative")
+        for name in ("max_moves", "seed"):
+            n = getattr(self, name)
+            if type(n) is not int or not 0 <= n < 2**64:
+                raise ValueError(f"{name} must be a nonnegative 64-bit integer")
+        if type(self.workers) is not int or self.workers not in (1, 2):
+            raise ValueError("choose one or two workers")
+
+
+@dataclass(frozen=True)
+class Stats:
+    moves: int
+    elapsed_seconds: float
+    first_feasible_seconds: float | None
+    improvements: int
+    seed: int
+    workers: int = 1
+    trace_hash: str = ""
+    trace_count: int = 0
+    trace_preview: tuple[tuple[int, ...], ...] = ()
+
+
+@dataclass(frozen=True)
+class Result:
+    status: str
+    objective: float | None
+    solution: Solution | None
+    stop_reason: str
+    stats: Stats
+
+
+@dataclass(frozen=True)
+class Audit:
+    feasible: bool
+    objective: float | None
+    reason: str | None = None
+
+
+def capabilities() -> tuple[str, ...]:
+    return tuple(_native.MODELS)
+
+
+def _encode(problem: Problem, solution: Solution | None) -> str:
+    if not isinstance(problem, Problem):
+        raise TypeError("supply a scheduling_craft problem")
+    data = {f.name: getattr(problem, f.name) for f in fields(problem)}
+    return json.dumps({"problem": data, "solution": solution}, separators=(",", ":"), allow_nan=False)
+
+
+def validate(problem: Problem) -> None:
+    """Raise ValueError on invalid model content."""
+    _native.run(problem.model, "validate", _encode(problem, None), 0., 0, 0, Cancellation())
+
+
+def check(problem: Problem, solution: Solution) -> Audit:
+    """Recompute feasibility and objective. Malformed models or wire types raise ValueError."""
+    return Audit(**json.loads(_native.run(
+        problem.model, "check", _encode(problem, solution), 0., 0, 0, Cancellation()
+    )))
+
+
+def _search(problem: Problem, action: str, initial: Solution | None, limits: Limits,
+            cancel: Cancellation | None) -> Result:
+    start = perf_counter()
+    request = _encode(problem, initial)
+    token = cancel if cancel is not None else Cancellation()
+
+    def worker(index: int) -> dict:
+        seed = (limits.seed + index * 0x9E3779B97F4A7C15) % 2**64
+        setup = perf_counter() - start
+        item = json.loads(_native.run(problem.model, action, request, max(0., limits.seconds - setup),
+                                      seed, limits.max_moves, token))
+        t = item["stats"]["first_feasible_seconds"]
+        if t is not None:
+            item["stats"]["first_feasible_seconds"] = t + setup
+        return item
+
+    if limits.workers == 1:
+        items = [worker(0)]
+    else:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            items = list(pool.map(worker, (0, 1)))
+
+    def key(item: dict) -> tuple:
+        sol = item["solution"]
+        direction = -1 if problem.model == "tree_profit" else 1
+        return (direction * item["objective"] if sol is not None else float("inf"),
+                sol.get("makespan", 0) if sol else 0)
+
+    best = min(items, key=key)
+    first = (item["stats"]["first_feasible_seconds"] for item in items)
+    stats = Stats(moves=sum(item["stats"]["moves"] for item in items),
+                  elapsed_seconds=perf_counter() - start,
+                  first_feasible_seconds=min((x for x in first if x is not None), default=None),
+                  improvements=best["stats"]["improvements"], seed=best["stats"]["seed"],
+                  workers=limits.workers, trace_hash=best["stats"]["trace_hash"],
+                  trace_count=best["stats"]["trace_count"],
+                  trace_preview=tuple(map(tuple, best["stats"]["trace_preview"])))
+    return Result(best["status"], best["objective"], best["solution"], best["stop_reason"], stats)
+
+
+def solve(problem: Problem, *, limits: Limits = Limits(), initial: Solution | None = None,
+          cancel: Cancellation | None = None, method: str = "auto") -> Result:
+    """Run the model's native policy and retain a checked starting solution."""
+    if method != "auto" and not (method == "subset_sum" and isinstance(problem, parallel.LoadBalance)):
+        raise ValueError("unsupported method for this model")
+    return _search(problem, "solve", initial, limits, cancel)
+
+
+def construct(problem: Problem, *, limits: Limits = Limits(), cancel: Cancellation | None = None,
+              method: str = "auto") -> Result:
+    """Stop after construction, before optional improvement."""
+    if method != "auto" and not (method == "lpt" and isinstance(problem, parallel.LoadBalance)):
+        raise ValueError("unsupported construction method")
+    return _search(problem, "construct", None, limits, cancel)
+
+
+def improve(problem: Problem, initial: Solution, *, limits: Limits = Limits(),
+            cancel: Cancellation | None = None) -> Result:
+    """Improve an independently checked start without accepting a worse result."""
+    return _search(problem, "improve", initial, limits, cancel)

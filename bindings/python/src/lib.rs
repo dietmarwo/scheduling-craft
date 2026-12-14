@@ -1,0 +1,49 @@
+//! All domain types and solver code live in the Rust library.
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::prelude::*;
+use scheduling_craft::{run_json, Budget, Cancellation, MODELS};
+
+#[pyclass(name = "Cancellation", frozen, module = "scheduling_craft._native")]
+struct Token(Cancellation);
+#[pymethods]
+impl Token {
+    #[new]
+    fn new() -> Self {
+        Self(Cancellation::default())
+    }
+    fn cancel(&self) {
+        self.0.cancel();
+    }
+    #[getter]
+    fn cancelled(&self) -> bool {
+        self.0.cancelled()
+    }
+}
+#[pyfunction]
+#[allow(clippy::too_many_arguments)] // Flat, positional native API for the Python facade.
+fn run(
+    py: Python<'_>,
+    model: &str,
+    action: &str,
+    request: &str,
+    seconds: f64,
+    seed: u64,
+    max_moves: u64,
+    token: &Token,
+) -> PyResult<String> {
+    if !seconds.is_finite() || seconds < 0. {
+        return Err(PyValueError::new_err("invalid seconds"));
+    }
+    let budget = Budget::new(seconds, max_moves, seed).with_cancellation(token.0.clone());
+    py.detach(move || std::panic::catch_unwind(|| run_json(model, action, request, budget)))
+        .map_err(|_| PyRuntimeError::new_err("native solver panicked, no solution returned"))?
+        .map_err(PyValueError::new_err)
+}
+#[pymodule]
+fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<Token>()?;
+    m.add_function(wrap_pyfunction!(run, m)?)?;
+    m.add("MODELS", MODELS.to_vec())?;
+    m.add("__version__", env!("CARGO_PKG_VERSION"))?;
+    Ok(())
+}

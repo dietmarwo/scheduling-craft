@@ -1,0 +1,31 @@
+[build-system]
+requires = ["maturin>=1.9.4,<2"]
+build-backend = "maturin"
+
+[project]
+name = "scheduling-craft"
+description = "Rust scheduling heuristics and validators with Python bindings"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+dynamic = ["version"]
+classifiers = ["Programming Language :: Rust", "Programming Language :: Python :: 3", "Typing :: Typed", "Development Status :: 3 - Alpha"]
+
+[project.optional-dependencies]
+mip = ["highspy>=1.10", "scipy>=1.13", "numpy"]
+cp = ["ortools>=9.12"]
+test = ["pytest>=8"]
+
+[tool.maturin]
+manifest-path = "bindings/python/Cargo.toml"
+module-name = "scheduling_craft._native"
+python-source = "python"
+locked = true
+include = [
+  {path="docs/*.md",format="sdist"},
+  {path="tests/*.py",format="sdist"},
+  {path="examples/*.py",format="sdist"},
+  {path="benchmarks/*.py",format="sdist"},
+  {path="validation/*.py",format="sdist"},
+  {path="src/main.rs",format="sdist"}
+]
