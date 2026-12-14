@@ -1,13 +1,17 @@
 name: Test
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   rust:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.12'
       - run: cargo fmt --all --check
@@ -16,14 +20,28 @@ jobs:
   python:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python: ['3.10', '3.12', '3.14']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: ${{ matrix.python }}
+      - run: python scripts/package_version.py
       - run: cargo build --release --locked --bin schedule-cli
       - run: python -m pip install '.[test]'
       - run: SCHEDULE_CLI="$PWD/target/release/schedule-cli" python -m pytest -q
       - run: python benchmarks/paired.py --seconds 0.5
+  optional-backends:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install '.[mip,cp,test]'
+      - run: python -m pytest -q -rs
+      - name: Examples
+        shell: bash
+        run: for f in examples/*.py; do echo "== $f"; python -I "$f"; done

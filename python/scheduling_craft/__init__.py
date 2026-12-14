@@ -11,9 +11,11 @@ from typing import Any
 from . import _native, energy, parallel, project, roster, shop, transit, scenario, terminal
 from ._native import Cancellation as Cancellation
 
-__version__ = _native.__version__
-if __version__ != "0.1.0-alpha.4":
-    raise ImportError(f"Stale scheduling-craft extension {__version__}. Reinstall the matching wheel.")
+__version__ = "0.1.0a4"
+_NATIVE_VERSION = "0.1.0-alpha.4"
+if _native.__version__ != _NATIVE_VERSION:
+    raise ImportError(f"Stale scheduling-craft extension {_native.__version__}. "
+                      "Reinstall the matching wheel.")
 Problem = (parallel.LoadBalance | parallel.WeightedTardiness | shop.JobShop |
            project.MultimodeRCPSP | roster.DutyPartition | roster.NurseScheduling |
            energy.UnitCommitment | parallel.WeightedCompletion |

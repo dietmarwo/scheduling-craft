@@ -5,11 +5,30 @@ build-backend = "maturin"
 [project]
 name = "scheduling-craft"
 description = "Rust scheduling heuristics and validators with Python bindings"
-readme = "README.md"
+readme = "python/README.md"
 requires-python = ">=3.10"
 license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Dietmar Wolz" }]
+keywords = ["scheduling", "job-shop", "rostering", "unit-commitment", "optimization", "heuristics"]
 dynamic = ["version"]
-classifiers = ["Programming Language :: Rust", "Programming Language :: Python :: 3", "Typing :: Typed", "Development Status :: 3 - Alpha"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Mathematics",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Repository = "https://github.com/dietmarwo/scheduling-craft"
+Documentation = "https://github.com/dietmarwo/scheduling-craft/blob/main/docs/tutorial.md"
+Changelog = "https://github.com/dietmarwo/scheduling-craft/blob/main/CHANGELOG.md"
+Issues = "https://github.com/dietmarwo/scheduling-craft/issues"
 
 [project.optional-dependencies]
 mip = ["highspy>=1.10", "scipy>=1.13", "numpy"]
@@ -27,5 +46,7 @@ include = [
   {path="examples/*.py",format="sdist"},
   {path="benchmarks/*.py",format="sdist"},
   {path="validation/*.py",format="sdist"},
-  {path="src/main.rs",format="sdist"}
+  {path="src/main.rs",format="sdist"},
+  {path="scripts/*.py",format="sdist"},
+  {path="CHANGELOG.md",format="sdist"}
 ]

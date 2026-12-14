@@ -64,7 +64,13 @@ See the [tutorial](docs/tutorial.md) for user schedules, timing conventions and 
 
 ## Install and solve
 
-From the repository root, use CPython 3.10 or newer, a C linker and recent stable Rust (tested with 1.90). A matching prebuilt wheel only needs Python.
+Prebuilt wheels on [PyPI](https://pypi.org/project/scheduling-craft/) cover CPython 3.10 and later on Linux (x86-64, aarch64), macOS (x86-64, arm64) and Windows (x64):
+
+```sh
+python -m pip install scheduling-craft
+```
+
+The 0.1 releases are alphas; pin the version (`scheduling-craft==0.1.0a4`) for reproducible runs. To build from the repository root instead, use CPython 3.10 or newer, a C linker and recent stable Rust (tested with 1.90 and 1.97):
 
 ```sh
 python -m pip install .
@@ -136,4 +142,4 @@ python benchmarks/paired.py --seed 41 --scale 1 --seconds 1
 
 The synthetic benchmark prints one JSON record per model and method. Each method receives a fresh allowance. The constructor is the baseline. The complete policy includes its own construction. The two-machine tests use exhaustive enumeration and independent cost checks. No external dataset is required.
 
-MIT licensed. See [LICENSE](LICENSE).
+Changes are listed in the [changelog](CHANGELOG.md); [RELEASING.md](RELEASING.md) describes how a version reaches PyPI. MIT licensed. See [LICENSE](LICENSE).

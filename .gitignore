@@ -1,10 +1,21 @@
-/target/
+# Rust build output, at any depth
+target/
+debug/
+**/*.rs.bk
+*.pdb
+**/mutants.out*/
+rustc-ice-*.txt
+
+# Python
 __pycache__/
+*.pyc
 *.pyd
 *.so
-.pytest_cache/
 *.egg-info/
-*.pyc
+.pytest_cache/
 .venv/
 dist/
+build/
+
+# Benchmark and replay output
 *.jsonl

@@ -1,0 +1,54 @@
+# scheduling-craft
+
+Native scheduling solvers with independent checkers, written in Rust, for Python 3.10 and later. Each of the 42 models has a constructor, a bounded improvement search and a checker that recomputes feasibility and the objective from a proposed schedule. No external solver is needed at runtime.
+
+This is an alpha release. Each model supports the specific assumptions in its guide.
+
+## Install
+
+```sh
+python -m pip install scheduling-craft
+```
+
+The wheels use the stable ABI (`abi3`), so one wheel serves CPython 3.10 and every later version on Linux (x86-64, aarch64), macOS (x86-64, arm64) and Windows (x64). Other platforms build from the source distribution, which needs a recent stable Rust.
+
+Optional extras: `scheduling-craft[mip]` adds HiGHS, SciPy and NumPy for the duty-selection and dispatch controls and the four energy planning entry points; `scheduling-craft[cp]` adds the OR-Tools CP-SAT job-shop control.
+
+## Example
+
+```python
+import scheduling_craft as sc
+
+p = sc.parallel.LoadBalance([8, 7, 6, 5, 4], machines=2)
+start = sc.construct(p, method="lpt")
+result = sc.solve(p, initial=start.solution, method="subset_sum",
+                  limits=sc.Limits(seconds=1, max_moves=20000, seed=41))
+audit = sc.check(p, result.solution)
+assert audit.feasible and audit.objective == 0
+print(result.solution, result.stats)
+```
+
+The two final loads are 15 and 15. `solve(p, limits=...)` constructs and improves in one call; `improve(p, solution, limits=...)` resumes from a checked schedule; `validate(p)` raises on malformed models. Pass `cancel=sc.Cancellation()` to stop a search from another thread.
+
+## Models
+
+| Family | Models |
+|---|---|
+| Parallel machines | `LoadBalance`, `WeightedTardiness`, `WeightedCompletion`, `LateJobs`, `CompactTardiness`, `Batch` |
+| Shops | `JobShop`, `Flexible`, `FlowShop`, `NoWait` |
+| Projects and production | `MultimodeRCPSP`, `PeakCost`, `CalendarProject`, `LagPacking`, `LineBalance`, `ULine`, `OrderWindows`, `LotSizing` |
+| Rosters and crews | `DutyPartition`, `NurseScheduling`, `CrewRecovery`, `CrewRoster`, `PersonalRoster`, `ShiftRoster` |
+| Transit | `DepotRoutes`, `RailTimetable`, `BusTimetable`, `VehicleCrew` |
+| Scenarios and healthcare | `ScenarioAssignment`, `Surgery`, `SurgeryRecourse`, `RobustAppointments` |
+| Terminals and air traffic | `Baggage`, `CraneProfile`, `CyclicBerth`, `QuayCalls`, `Gantry`, `LockQuay`, `AirTraffic` |
+| Energy | `UnitCommitment`, `CommonCommitment`, `TreeProfit` (maximizes) |
+
+Every model has a guide and a runnable example; see the [model table](https://github.com/dietmarwo/scheduling-craft#readme) and the [tutorial](https://github.com/dietmarwo/scheduling-craft/blob/main/docs/tutorial.md).
+
+## Status and limits
+
+- `feasible` means the returned schedule passed the full model checker. Neither `feasible` nor `no_incumbent` proves optimality or infeasibility.
+- Stopping is cooperative. Validation, serialization and optional backend calls can run past the requested time; use a separate process and a safety margin for a hard deadline.
+- Integer costs cross the API as double precision; keep exact comparisons below 2^53.
+
+[Source and issues](https://github.com/dietmarwo/scheduling-craft) · [Changelog](https://github.com/dietmarwo/scheduling-craft/blob/main/CHANGELOG.md) · MIT license
