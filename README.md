@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/scheduling-craft.png" alt="scheduling-craft: scheduling in Rust and Python" width="100%">
+</p>
+
 # scheduling-craft
 
 42 native scheduling solvers for Rust and Python. Each model has a bounded search or witness constructor and a checker that recomputes feasibility and objective from a proposed schedule. TreeProfit maximizes expected profit. The other native models minimize cost. The core uses Rust, Serde and JSON. It needs no external solver at runtime.
