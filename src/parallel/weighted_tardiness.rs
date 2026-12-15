@@ -42,7 +42,7 @@ fn tardiness(job: &Job, end: u64) -> u128 {
     (end as i128 - job.due_date as i128).max(0) as u128
 }
 
-fn penalty(job: &Job, end: u64) -> u128 {
+pub(super) fn penalty(job: &Job, end: u64) -> u128 {
     job.weight as u128 * tardiness(job, end)
 }
 
@@ -528,6 +528,15 @@ pub fn solve(
     initial: Option<&Solution>,
     budget: &mut Budget,
 ) -> Result<Option<Solution>, String> {
+    solve_with_single_machine_proof(p, initial, budget, &mut false)
+}
+
+pub(super) fn solve_with_single_machine_proof(
+    p: &Problem,
+    initial: Option<&Solution>,
+    budget: &mut Budget,
+    single_machine_proof: &mut bool,
+) -> Result<Option<Solution>, String> {
     validate(p)?;
     let mut best = if let Some(solution) = initial {
         let cost = evaluate(p, solution)?;
@@ -608,6 +617,7 @@ pub fn solve(
     if (machines <= 2 && order.len() <= 18) || order.len() <= 10 {
         if let Some(table) = Subsets::build(p, &order, budget) {
             let full = table.costs.len() - 1;
+            *single_machine_proof = machines == 1 && table.costs[full] != UNREACHABLE;
             let partition = match machines {
                 1 if table.costs[full] != UNREACHABLE => Some(vec![full]),
                 1 => None,

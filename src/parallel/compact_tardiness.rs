@@ -1,6 +1,10 @@
 //! Back-to-back identical-machine schedules with exact two-block reordering.
 use super::weighted_tardiness::{self as wt, Subsets};
 use crate::Budget;
+mod beam;
+#[doc(hidden)]
+pub use beam::run_one_machine_beam_json;
+pub use beam::{solve_one_machine_beam, BeamBound, BeamStats};
 pub use wt::{validate, Job, Problem, ScheduledJob, Solution};
 
 pub fn check(p: &Problem, s: &Solution) -> Result<f64, String> {

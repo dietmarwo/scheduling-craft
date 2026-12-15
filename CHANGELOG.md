@@ -7,6 +7,10 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 
 ## [Unreleased]
 
+- Improve nonpreemptive flexible job-shop search with critical moves, bounded tabu search and restarts. Add two-operation repair with checked output and an optional isolated CP-SAT control.
+- Add opt-in backward beam search for compact tardiness on one machine, with a separate proof indicator and work statistics.
+- Add paired scheduling comparisons and isolated external model checks under benchmarks.
+
 ## [0.1.0a4] - 2026-12-14
 
 First public release. Alpha: each model supports the assumptions stated in its

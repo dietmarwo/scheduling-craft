@@ -238,7 +238,7 @@ impl<'a> Shop<'a> {
         let mut machines: Vec<Vec<Fragment>> = vec![Vec::new(); self.problem.machine_count];
         let mut makespan = 0;
         for (step, &id) in plan.order.iter().enumerate() {
-            if step % 64 == 0 && budget.remaining() <= 0.0 {
+            if step % 64 == 0 && budget.interrupted() {
                 return None;
             }
             let ready = self.predecessor[id].map_or(0, |pred| slots[pred].unwrap().fragment.end);
@@ -392,6 +392,819 @@ fn neighbor(
         trial.order.insert(to, id);
     }
     trial
+}
+
+const NONE: usize = usize::MAX;
+
+#[derive(Clone, Copy, Debug)]
+struct Relocation {
+    task: usize,
+    alternative: Alternative,
+    after: usize,
+}
+
+#[derive(Clone)]
+struct MachineOrder {
+    assignments: Vec<Alternative>,
+    previous: Vec<usize>,
+    next: Vec<usize>,
+    first: Vec<usize>,
+    last: Vec<usize>,
+    ends: Vec<u64>,
+    makespan: u64,
+}
+
+impl MachineOrder {
+    fn from_checked_witness(shop: &Shop<'_>, witness: &Solution, makespan: u64) -> Self {
+        let slots = witness
+            .jobs
+            .iter()
+            .flatten()
+            .map(|placement| Slot {
+                machine: placement.machine,
+                fragment: Fragment {
+                    start: placement.fragments.first().unwrap().start,
+                    end: placement.fragments.last().unwrap().end,
+                },
+            })
+            .collect();
+        Self::from_schedule(shop, &Schedule { slots, makespan })
+    }
+
+    fn from_schedule(shop: &Shop<'_>, schedule: &Schedule) -> Self {
+        let count = schedule.slots.len();
+        let mut order = Self {
+            assignments: vec![
+                Alternative {
+                    machine: 0,
+                    duration: 0
+                };
+                count
+            ],
+            previous: vec![NONE; count],
+            next: vec![NONE; count],
+            first: vec![NONE; shop.problem.machine_count],
+            last: vec![NONE; shop.problem.machine_count],
+            ends: vec![0; count],
+            makespan: schedule.makespan,
+        };
+        for task in order.by_completion(schedule.slots.iter().map(|slot| slot.fragment.end)) {
+            let slot = schedule.slots[task];
+            order.ends[task] = slot.fragment.end;
+            order.insert(Relocation {
+                task,
+                alternative: Alternative {
+                    machine: slot.machine,
+                    duration: slot.fragment.end - slot.fragment.start,
+                },
+                after: order.last[slot.machine],
+            });
+        }
+        order
+    }
+
+    fn by_completion(&self, ends: impl Iterator<Item = u64>) -> Vec<usize> {
+        let mut tasks: Vec<_> = ends.enumerate().collect();
+        tasks.sort_unstable_by_key(|&(task, end)| (end, task));
+        tasks.into_iter().map(|(task, _)| task).collect()
+    }
+
+    fn full_decode(&self, shop: &Shop<'_>) -> Option<Schedule> {
+        let mut pending = Vec::with_capacity(self.ends.len());
+        let mut ready = Vec::new();
+        for task in 0..self.ends.len() {
+            pending.push(
+                u8::from(shop.predecessor[task].is_some()) + u8::from(self.previous[task] != NONE),
+            );
+            if pending[task] == 0 {
+                ready.push(task);
+            }
+        }
+        let mut slots = vec![
+            Slot {
+                machine: 0,
+                fragment: Fragment { start: 0, end: 0 },
+            };
+            self.ends.len()
+        ];
+        let mut makespan = 0;
+        let mut count = 0;
+        while let Some(task) = ready.pop() {
+            let start = [shop.predecessor[task].unwrap_or(NONE), self.previous[task]]
+                .into_iter()
+                .filter(|&pred| pred != NONE)
+                .map(|pred| slots[pred].fragment.end)
+                .max()
+                .unwrap_or(0);
+            let a = self.assignments[task];
+            let end = start + a.duration;
+            slots[task] = Slot {
+                machine: a.machine,
+                fragment: Fragment { start, end },
+            };
+            makespan = makespan.max(end);
+            count += 1;
+            for successor in [shop.successor[task].unwrap_or(NONE), self.next[task]] {
+                if successor != NONE {
+                    pending[successor] -= 1;
+                    if pending[successor] == 0 {
+                        ready.push(successor);
+                    }
+                }
+            }
+        }
+        (count == self.ends.len()).then_some(Schedule { slots, makespan })
+    }
+
+    fn insert(&mut self, change: Relocation) -> usize {
+        let Relocation {
+            task,
+            alternative,
+            after,
+        } = change;
+        let machine = alternative.machine;
+        let next = if after == NONE {
+            self.first[machine]
+        } else {
+            self.next[after]
+        };
+        if after == NONE {
+            self.first[machine] = task;
+        } else {
+            self.next[after] = task;
+        }
+        if next == NONE {
+            self.last[machine] = task;
+        } else {
+            self.previous[next] = task;
+        }
+        self.assignments[task] = alternative;
+        self.previous[task] = after;
+        self.next[task] = next;
+        next
+    }
+
+    fn applies(&self, change: Relocation) -> bool {
+        let task = change.task;
+        let machine = change.alternative.machine;
+        change.after != task
+            && (change.after == NONE || self.assignments[change.after].machine == machine)
+            && (self.assignments[task].machine != machine || self.previous[task] != change.after)
+    }
+
+    fn relocate(&mut self, change: Relocation) -> (Relocation, [usize; 3]) {
+        debug_assert!(self.applies(change));
+        let (undo, old_next) = self.remove(change.task);
+        let inserted_before = self.insert(change);
+        // The moved task and the successors on its old and new machines
+        // are the only tasks whose incoming arcs or duration can change.
+        (undo, [change.task, old_next, inserted_before])
+    }
+
+    fn remove(&mut self, task: usize) -> (Relocation, usize) {
+        let previous = self.previous[task];
+        let next = self.next[task];
+        let alternative = self.assignments[task];
+        let machine = alternative.machine;
+        if previous == NONE {
+            self.first[machine] = next;
+        } else {
+            self.next[previous] = next;
+        }
+        if next == NONE {
+            self.last[machine] = previous;
+        } else {
+            self.previous[next] = previous;
+        }
+        (
+            Relocation {
+                task,
+                alternative,
+                after: previous,
+            },
+            next,
+        )
+    }
+}
+
+struct Affected {
+    generation: u64,
+    marked: Vec<u64>,
+    pending: Vec<u8>,
+    ends: Vec<u64>,
+    tasks: Vec<usize>,
+    ready: Vec<usize>,
+}
+
+impl Affected {
+    fn new(count: usize) -> Self {
+        Self {
+            generation: 0,
+            marked: vec![0; count],
+            pending: vec![0; count],
+            ends: vec![0; count],
+            tasks: Vec::with_capacity(count),
+            ready: Vec::with_capacity(count),
+        }
+    }
+
+    fn contains(&self, task: usize) -> bool {
+        task != NONE && self.marked[task] == self.generation
+    }
+
+    fn add(&mut self, task: usize) {
+        if task != NONE && !self.contains(task) {
+            self.marked[task] = self.generation;
+            self.tasks.push(task);
+        }
+    }
+
+    fn evaluate(
+        &mut self,
+        shop: &Shop<'_>,
+        order: &MachineOrder,
+        roots: impl IntoIterator<Item = usize>,
+        latest_finishes: &[usize],
+        budget: &Budget,
+    ) -> Option<u64> {
+        self.generation += 1;
+        self.tasks.clear();
+        self.ready.clear();
+        for root in roots {
+            self.add(root);
+        }
+        let mut index = 0;
+        while index < self.tasks.len() {
+            if index % 256 == 255 && budget.interrupted() {
+                return None;
+            }
+            let task = self.tasks[index];
+            self.add(order.next[task]);
+            self.add(shop.successor[task].unwrap_or(NONE));
+            index += 1;
+        }
+        // Outside this closure, all incoming arcs and completion times
+        // remain valid. A cycle must include a changed arc inside it.
+        for &task in &self.tasks {
+            self.pending[task] = u8::from(self.contains(order.previous[task]))
+                + u8::from(self.contains(shop.predecessor[task].unwrap_or(NONE)));
+            if self.pending[task] == 0 {
+                self.ready.push(task);
+            }
+        }
+        let mut makespan = latest_finishes
+            .iter()
+            .find(|&&task| !self.contains(task))
+            .map_or(0, |&task| order.ends[task]);
+        let mut visited = 0;
+        while let Some(task) = self.ready.pop() {
+            let end_on = |pred| {
+                if pred == NONE {
+                    0
+                } else if self.contains(pred) {
+                    self.ends[pred]
+                } else {
+                    order.ends[pred]
+                }
+            };
+            let start =
+                end_on(shop.predecessor[task].unwrap_or(NONE)).max(end_on(order.previous[task]));
+            self.ends[task] = start + order.assignments[task].duration;
+            makespan = makespan.max(self.ends[task]);
+            visited += 1;
+            if visited % 256 == 0 && budget.interrupted() {
+                return None;
+            }
+            for successor in [shop.successor[task].unwrap_or(NONE), order.next[task]] {
+                if successor != NONE {
+                    self.pending[successor] -= 1;
+                    if self.pending[successor] == 0 {
+                        self.ready.push(successor);
+                    }
+                }
+            }
+        }
+        (visited == self.tasks.len()).then_some(makespan)
+    }
+}
+
+struct Neighborhood {
+    finishes: Vec<usize>,
+    machines: Vec<Vec<usize>>,
+    index: Vec<usize>,
+    latest: Vec<u64>,
+    critical: Vec<usize>,
+    near: Vec<usize>,
+    blocks: Vec<(usize, usize)>,
+}
+
+impl Neighborhood {
+    fn new(shop: &Shop<'_>, order: &MachineOrder) -> Self {
+        let mut finishes = order.by_completion(order.ends.iter().copied());
+        let mut machines = vec![Vec::new(); order.first.len()];
+        let mut index = vec![0; order.ends.len()];
+        let mut latest = vec![order.makespan; order.ends.len()];
+        let mut critical = Vec::new();
+        let mut near = Vec::new();
+        let mut blocks = Vec::new();
+        for &task in &finishes {
+            let row = &mut machines[order.assignments[task].machine];
+            index[task] = row.len();
+            row.push(task);
+        }
+        finishes.reverse();
+        for &task in &finishes {
+            // Positive durations make reverse completion order a reverse
+            // topological order, including when unrelated tasks finish together.
+            let end = latest[task];
+            let start = end - order.assignments[task].duration;
+            latest[task] = start;
+            let slack = end - order.ends[task];
+            if slack == 0 {
+                critical.push(task);
+            } else if slack <= (order.makespan / 20).max(1) {
+                near.push(task);
+            }
+            for pred in [shop.predecessor[task].unwrap_or(NONE), order.previous[task]] {
+                if pred != NONE {
+                    latest[pred] = latest[pred].min(start);
+                }
+            }
+        }
+        for row in &machines {
+            let mut start = 0;
+            for edge in 0..row.len().saturating_sub(1) {
+                let from = row[edge];
+                let to = row[edge + 1];
+                if order.ends[from] != latest[to]
+                    || latest[from] + order.assignments[from].duration != order.ends[from]
+                    || latest[to] + order.assignments[to].duration != order.ends[to]
+                {
+                    if start < edge {
+                        blocks.push((row[start], from));
+                    }
+                    start = edge + 1;
+                }
+            }
+            if start + 1 < row.len() {
+                blocks.push((row[start], *row.last().unwrap()));
+            }
+        }
+        finishes.retain(|&task| shop.successor[task].is_none());
+        Self {
+            finishes,
+            machines,
+            index,
+            latest,
+            critical,
+            near,
+            blocks,
+        }
+    }
+
+    fn change(
+        &self,
+        shop: &Shop<'_>,
+        order: &MachineOrder,
+        random: &mut Random,
+        focus: Option<usize>,
+    ) -> Relocation {
+        if focus.is_none() && !self.blocks.is_empty() && random.index(3) == 0 {
+            let (first, last) = self.blocks[random.index(self.blocks.len())];
+            let machine = order.assignments[first].machine;
+            let row = &self.machines[machine];
+            let from = self.index[first];
+            let to = self.index[last];
+            let (task, after) = if random.index(2) == 0 {
+                (first, row[from + 1 + random.index(to - from)])
+            } else {
+                let before = row[from + random.index(to - from)];
+                (last, order.previous[before])
+            };
+            return Relocation {
+                task,
+                alternative: order.assignments[task],
+                after,
+            };
+        }
+        let task = focus.unwrap_or_else(|| match random.index(8) {
+            0 => random.index(order.ends.len()),
+            1 | 2 if !self.near.is_empty() => self.near[random.index(self.near.len())],
+            _ => self.critical[random.index(self.critical.len())],
+        });
+        let choices = &shop.tasks[task].alternatives;
+        let alternative = if random.index(4) == 0 {
+            order.assignments[task]
+        } else {
+            choices[random.index(choices.len())]
+        };
+        let row = &self.machines[alternative.machine];
+        let release = shop.predecessor[task].map_or(0, |pred| order.ends[pred]);
+        let earliest_gap = row.partition_point(|&other| order.ends[other] <= release);
+        let latest_end = self.latest[task] + order.assignments[task].duration;
+        let latest_gap = row.partition_point(|&other| {
+            order.ends[other] - order.assignments[other].duration < latest_end
+        });
+        let position = match random.index(5) {
+            0 => earliest_gap,
+            1 => latest_gap,
+            2 => random.index(row.len() + 1),
+            _ => {
+                let first = earliest_gap.saturating_sub(2).min(latest_gap);
+                let last = (latest_gap + 2).min(row.len()).max(first);
+                first + random.index(last - first + 1)
+            }
+        };
+        let mut after = position.checked_sub(1).map_or(NONE, |pos| row[pos]);
+        // Insertion anchors are interpreted after removing the task from its old position.
+        if after == task
+            || (after == order.previous[task]
+                && alternative.machine == order.assignments[task].machine)
+        {
+            let task_index = self.index[task];
+            after = row
+                .get(task_index + 1)
+                .copied()
+                .unwrap_or_else(|| task_index.checked_sub(2).map_or(NONE, |index| row[index]));
+        }
+        Relocation {
+            task,
+            alternative,
+            after,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Trial {
+    first: Relocation,
+    second: Option<Relocation>,
+}
+
+impl Trial {
+    fn evaluate(
+        self,
+        shop: &Shop<'_>,
+        order: &mut MachineOrder,
+        neighborhood: &Neighborhood,
+        affected: &mut Affected,
+        budget: &Budget,
+        accept: impl FnOnce(u64) -> bool,
+    ) -> Option<u64> {
+        if !order.applies(self.first) {
+            return None;
+        }
+        let (undo_first, roots_first) = order.relocate(self.first);
+        let (undo_second, roots_second) = if let Some(second) = self.second {
+            if !order.applies(second) {
+                order.relocate(undo_first);
+                return None;
+            }
+            let (undo, roots) = order.relocate(second);
+            (Some(undo), roots)
+        } else {
+            (None, [NONE; 3])
+        };
+        let makespan = affected.evaluate(
+            shop,
+            order,
+            roots_first.into_iter().chain(roots_second),
+            &neighborhood.finishes,
+            budget,
+        );
+        if let Some(value) = makespan.filter(|&value| accept(value)) {
+            for &task in &affected.tasks {
+                order.ends[task] = affected.ends[task];
+            }
+            order.makespan = value;
+        } else {
+            if let Some(undo) = undo_second {
+                order.relocate(undo);
+            }
+            order.relocate(undo_first);
+        }
+        makespan
+    }
+}
+
+fn nonpreemptive_search(
+    shop: &Shop<'_>,
+    baseline: &Plan,
+    first: Schedule,
+    best: &mut Option<(u64, Solution)>,
+    budget: &mut Budget,
+) -> Result<(), String> {
+    let count = shop.tasks.len();
+    let mut usable = vec![false; shop.problem.machine_count];
+    let mut minimum_work = 0;
+    for task in &shop.tasks {
+        let mut shortest = u64::MAX;
+        for alternative in &task.alternatives {
+            usable[alternative.machine] = true;
+            shortest = shortest.min(alternative.duration);
+        }
+        minimum_work += shortest;
+    }
+    let bound = shop
+        .bound
+        .max(minimum_work.div_ceil(usable.into_iter().filter(|&active| active).count() as u64));
+    if best.as_ref().unwrap().0 <= bound || budget.stopped() {
+        return Ok(());
+    }
+    let mut random = Random(budget.seed());
+    let mut first = MachineOrder::from_schedule(shop, &first);
+    if best.as_ref().unwrap().0 < first.makespan && budget.tick() {
+        let (makespan, witness) = best.as_ref().unwrap();
+        first = MachineOrder::from_checked_witness(shop, witness, *makespan);
+        let compact = first
+            .full_decode(shop)
+            .ok_or("initial machine orders contain a cycle")?;
+        first = MachineOrder::from_schedule(shop, &compact);
+        keep(shop.problem, best, shop.witness(&compact), budget)?;
+    }
+    let mut elite = first.clone();
+    let mut affected = Affected::new(count);
+    let epoch = (count as u64 * 16).clamp(512, 3_000);
+    let mut restart = 0;
+    while best.as_ref().unwrap().0 > bound && !budget.stopped() {
+        let start_move = budget.moves();
+        let mut order = if restart % 3 == 2 {
+            // Clone the best order, then use the same cycle-checked moves to perturb it.
+            elite.clone()
+        } else {
+            if !budget.tick() {
+                break;
+            }
+            let random_order = restart > 0;
+            budget.decision(1, restart, u64::from(random_order));
+            let trial = if random_order {
+                Plan {
+                    order: shop.priority_order(Some(&mut random)),
+                    choices: baseline.choices.clone(),
+                }
+            } else {
+                baseline.clone()
+            };
+            let Some(schedule) = shop.decode(&trial, true, budget) else {
+                break;
+            };
+            if schedule.makespan < best.as_ref().unwrap().0 {
+                keep(shop.problem, best, shop.witness(&schedule), budget)?;
+            }
+            let order = MachineOrder::from_schedule(shop, &schedule);
+            if order.makespan < elite.makespan {
+                elite = order.clone();
+            }
+            if !random_order && first.makespan < order.makespan {
+                first.clone()
+            } else {
+                order
+            }
+        };
+        let mut neighborhood = Neighborhood::new(shop, &order);
+        let mut tabu = vec![0; count];
+        let mut step = 1;
+        let mut stagnation = 0;
+        while best.as_ref().unwrap().0 > bound && budget.moves() - start_move < epoch {
+            let incumbent = best.as_ref().unwrap().0;
+            let mut accepted = None;
+            let mut fallback = None;
+            let samples = if count < 60 { 12 } else { 20 };
+            for sample in 0..samples {
+                if !budget.tick() {
+                    break;
+                }
+                let repair =
+                    stagnation >= 2 && sample >= samples / 2 && !neighborhood.blocks.is_empty();
+                let (first, second) = if repair {
+                    let (head, tail) = neighborhood.blocks[random.index(neighborhood.blocks.len())];
+                    let row = &neighborhood.machines[order.assignments[head].machine];
+                    let lo = neighborhood.index[head];
+                    let hi = neighborhood.index[tail];
+                    let position = lo + random.index(hi - lo);
+                    let first = neighborhood.change(shop, &order, &mut random, Some(row[position]));
+                    let second =
+                        neighborhood.change(shop, &order, &mut random, Some(row[position + 1]));
+                    (first, Some(second))
+                } else {
+                    (neighborhood.change(shop, &order, &mut random, None), None)
+                };
+                let trial = Trial { first, second };
+                budget.decision(
+                    if repair { 3 } else { 2 },
+                    first.task as u64,
+                    first.after as u64,
+                );
+                let previous = order.makespan;
+                let available = tabu[first.task] <= step
+                    && second.is_none_or(|change| tabu[change.task] <= step);
+                let prefer = |value| value < incumbent || (available && value < previous);
+                if let Some(value) = trial.evaluate(
+                    shop,
+                    &mut order,
+                    &neighborhood,
+                    &mut affected,
+                    budget,
+                    prefer,
+                ) {
+                    if prefer(value) {
+                        stagnation = 0;
+                        accepted = Some(trial);
+                        break;
+                    }
+                    if available
+                        && value <= previous + (previous / 20).max(1)
+                        && fallback.is_none_or(|(best, _)| value < best)
+                    {
+                        fallback = Some((value, trial));
+                    }
+                }
+            }
+            if accepted.is_none() {
+                stagnation += 1;
+                if let Some((value, trial)) = fallback {
+                    if budget.tick() {
+                        budget.decision(4, trial.first.task as u64, value);
+                        if trial
+                            .evaluate(
+                                shop,
+                                &mut order,
+                                &neighborhood,
+                                &mut affected,
+                                budget,
+                                |_| true,
+                            )
+                            .is_some()
+                        {
+                            accepted = Some(trial);
+                        }
+                    }
+                }
+            }
+            if let Some(trial) = accepted {
+                tabu[trial.first.task] = step + 3 + random.index(6);
+                if let Some(second) = trial.second {
+                    tabu[second.task] = tabu[trial.first.task];
+                }
+                step += 1;
+                if order.makespan < incumbent {
+                    let decoded = order
+                        .full_decode(shop)
+                        .ok_or("flexible repair created a cycle")?;
+                    if decoded.makespan != order.makespan
+                        || decoded
+                            .slots
+                            .iter()
+                            .zip(&order.ends)
+                            .any(|(slot, &end)| slot.fragment.end != end)
+                    {
+                        return Err("incremental flexible repair disagrees with full decode".into());
+                    }
+                    keep(shop.problem, best, shop.witness(&decoded), budget)?;
+                    elite = order.clone();
+                }
+                neighborhood = Neighborhood::new(shop, &order);
+            } else if budget.stopped() || stagnation >= 4 {
+                break;
+            } else {
+                // Expire operation tabu after an unsuccessful sampled neighborhood.
+                step += 2;
+            }
+        }
+        restart += 1;
+    }
+    Ok(())
+}
+
+fn regional_insertions(
+    shop: &Shop<'_>,
+    order: &MachineOrder,
+    task: usize,
+    mut target: u64,
+    budget: &Budget,
+) -> Vec<Relocation> {
+    if target == 0 {
+        return Vec::new();
+    }
+    target -= 1;
+    let mut head = 0;
+    let mut predecessor = shop.predecessor[task];
+    while let Some(task) = predecessor {
+        head += shop.tasks[task]
+            .alternatives
+            .iter()
+            .map(|a| a.duration)
+            .min()
+            .unwrap();
+        predecessor = shop.predecessor[task];
+    }
+    let mut insertions = Vec::new();
+    for &alternative in &shop.tasks[task].alternatives {
+        if budget.interrupted() {
+            break;
+        }
+        let mut prefix = 0;
+        let mut row = Vec::new();
+        let mut node = order.first[alternative.machine];
+        while node != NONE {
+            prefix += order.assignments[node].duration;
+            row.push((node, prefix));
+            node = order.next[node];
+        }
+        let total = prefix;
+        for (after, prefix) in std::iter::once((NONE, 0)).chain(row) {
+            if head.max(prefix) + alternative.duration + shop.tail[task].max(total - prefix)
+                <= target
+            {
+                insertions.push(Relocation {
+                    task,
+                    alternative,
+                    after,
+                });
+            }
+        }
+    }
+    insertions
+}
+
+/// Benchmark diagnostic for a shared native and CP-SAT two-operation release.
+#[doc(hidden)]
+pub fn repair_two_operations(
+    problem: &Problem,
+    initial: &Solution,
+    released: [[usize; 2]; 2],
+    budget: &mut Budget,
+) -> Result<Solution, String> {
+    validate(problem)?;
+    if problem.preemption_allowed || released[0] == released[1] {
+        return Err("repair requires a nonpreemptive problem and two distinct operations".into());
+    }
+    let mut best = None;
+    keep(problem, &mut best, initial.clone(), budget)?;
+    let shop = Shop::new(problem);
+    let task_id = |[job, index]: [usize; 2]| {
+        shop.ranges
+            .get(job)
+            .and_then(|range| range.clone().nth(index))
+            .ok_or("released operation is outside the problem")
+    };
+    let first = task_id(released[0])?;
+    let second = task_id(released[1])?;
+    if !budget.tick() {
+        return Ok(best.unwrap().1);
+    }
+    let mut order = MachineOrder::from_checked_witness(&shop, initial, best.as_ref().unwrap().0);
+    let compact = order
+        .full_decode(&shop)
+        .ok_or("initial machine orders contain a cycle")?;
+    keep(problem, &mut best, shop.witness(&compact), budget)?;
+    order = MachineOrder::from_schedule(&shop, &compact);
+    let latest_finishes = Neighborhood::new(&shop, &order).finishes;
+    let mut affected = Affected::new(order.ends.len());
+    let (_, old_first_next) = order.remove(first);
+    let (_, old_second_next) = order.remove(second);
+    'first: for first_move in
+        regional_insertions(&shop, &order, first, best.as_ref().unwrap().0, budget)
+    {
+        if budget.stopped() {
+            break;
+        }
+        let new_first_next = order.insert(first_move);
+        for second_move in
+            regional_insertions(&shop, &order, second, best.as_ref().unwrap().0, budget)
+        {
+            if !budget.tick() {
+                break 'first;
+            }
+            let new_second_next = order.insert(second_move);
+            let value = affected.evaluate(
+                &shop,
+                &order,
+                [
+                    first,
+                    second,
+                    old_first_next,
+                    old_second_next,
+                    new_first_next,
+                    new_second_next,
+                ],
+                &latest_finishes,
+                budget,
+            );
+            if let Some(makespan) = value.filter(|&value| value < best.as_ref().unwrap().0) {
+                let schedule = order
+                    .full_decode(&shop)
+                    .ok_or("regional repair created a cycle")?;
+                if schedule.makespan != makespan {
+                    return Err("regional repair disagrees with full decode".into());
+                }
+                keep(problem, &mut best, shop.witness(&schedule), budget)?;
+            }
+            order.remove(second);
+        }
+        order.remove(first);
+    }
+    Ok(best.unwrap().1)
 }
 
 struct Window {
@@ -590,6 +1403,12 @@ pub fn solve(
     };
     keep(p, &mut best, shop.witness(&first), budget)?;
     if budget.construct_only() {
+        return Ok(best.map(|(_, solution)| solution));
+    }
+    if !p.preemption_allowed {
+        if !budget.stopped() && best.as_ref().unwrap().0 > shop.bound {
+            nonpreemptive_search(&shop, &baseline, first, &mut best, budget)?;
+        }
         return Ok(best.map(|(_, solution)| solution));
     }
     improve_fragments(p, &mut best, shop.bound, budget)?;
@@ -798,5 +1617,142 @@ mod tests {
         stopped = Budget::new(0., 0, 41);
         assert!(solve(&problem(false), Some(&s), &mut stopped).is_err());
         assert!(solve(&p, None, &mut stopped).unwrap().is_none());
+    }
+
+    #[test]
+    fn nonpreemptive_replay_uses_the_work_budget_and_keeps_a_valid_witness() {
+        let p = problem(false);
+        let run = || {
+            let mut budget = Budget::new(30., 20_017, 41);
+            let solution = solve(&p, None, &mut budget).unwrap().unwrap();
+            assert_eq!(check(&p, &solution), Ok(6.));
+            assert_eq!(budget.moves(), 20_017);
+            assert_eq!(budget.stop_reason(), "work_limit");
+            (
+                serde_json::to_string(&solution).unwrap(),
+                budget.trace_hash(),
+            )
+        };
+        assert_eq!(run(), run());
+        let cancellation = crate::Cancellation::default();
+        cancellation.cancel();
+        let mut budget = Budget::new(30., 100, 41).with_cancellation(cancellation);
+        assert!(solve(&p, None, &mut budget).unwrap().is_none());
+        assert_eq!(budget.moves(), 0);
+        assert_eq!(budget.stop_reason(), "cancelled");
+    }
+
+    #[test]
+    fn paired_region_reaches_the_slot_oracle_and_respects_frozen_assignments() {
+        let p = problem(false);
+        let initial = Solution {
+            jobs: vec![
+                vec![placement(0, &[(0, 4)])],
+                vec![
+                    placement(1, &[(0, 1)]),
+                    placement(1, &[(1, 4)]),
+                    placement(1, &[(4, 7)]),
+                ],
+            ],
+        };
+        let mut budget = Budget::new(1., 100, 41);
+        let solution = repair_two_operations(&p, &initial, [[0, 0], [1, 1]], &mut budget).unwrap();
+        assert!(oracle(&p, 6));
+        assert!(!oracle(&p, 5));
+        assert_eq!(check(&p, &solution), Ok(6.));
+        assert_eq!(solution.jobs[1][0].machine, 1);
+        assert_eq!(solution.jobs[1][2].machine, 1);
+        let mut stopped = Budget::new(0., 0, 41);
+        let kept = repair_two_operations(&p, &initial, [[0, 0], [1, 1]], &mut stopped).unwrap();
+        assert_eq!(check(&p, &kept), Ok(7.));
+        assert!(repair_two_operations(&p, &initial, [[0, 0], [0, 0]], &mut budget).is_err());
+        assert!(repair_two_operations(&p, &initial, [[0, 0], [1, 3]], &mut budget).is_err());
+    }
+
+    #[test]
+    fn incremental_machine_moves_match_full_decode() {
+        let p = Problem {
+            machine_count: 3,
+            jobs: vec![
+                vec![
+                    operation(&[(0, 2), (1, 2)]),
+                    operation(&[(0, 3)]),
+                    operation(&[(2, 1), (0, 1)]),
+                ],
+                vec![
+                    operation(&[(1, 1), (0, 1)]),
+                    operation(&[(1, 2), (2, 2)]),
+                    operation(&[(0, 1), (2, 2)]),
+                ],
+                vec![operation(&[(0, 2), (2, 1)]), operation(&[(0, 1), (1, 2)])],
+            ],
+            preemption_allowed: false,
+        };
+        let shop = Shop::new(&p);
+        let budget = Budget::new(30., 1, 41);
+        let plan = Plan {
+            order: shop.priority_order(None),
+            choices: vec![None; shop.tasks.len()],
+        };
+        let schedule = shop.decode(&plan, true, &budget).unwrap();
+        let mut order = MachineOrder::from_schedule(&shop, &schedule);
+        let mut affected = Affected::new(order.ends.len());
+        let mut random = Random(173);
+        let mut cyclic = 0;
+        let mut feasible = 0;
+        for sample in 0..1_500 {
+            let neighborhood = Neighborhood::new(&shop, &order);
+            let first = neighborhood.change(&shop, &order, &mut random, None);
+            if !order.applies(first) {
+                continue;
+            }
+            let second = (sample % 2 == 0)
+                .then(|| neighborhood.change(&shop, &order, &mut random, None))
+                .filter(|second| second.task != first.task);
+            let mut changed = order.clone();
+            changed.relocate(first);
+            if let Some(second) = second {
+                if !changed.applies(second) {
+                    continue;
+                }
+                changed.relocate(second);
+            }
+            let independent = changed.full_decode(&shop);
+            let trial = Trial { first, second };
+            let accept = sample % 3 != 0;
+            let result = trial.evaluate(
+                &shop,
+                &mut order,
+                &neighborhood,
+                &mut affected,
+                &budget,
+                |_| accept,
+            );
+            assert_eq!(
+                result,
+                independent.as_ref().map(|schedule| schedule.makespan)
+            );
+            if let Some(schedule) = independent {
+                feasible += 1;
+                assert_eq!(
+                    checked_makespan(&p, &shop.witness(&schedule)),
+                    Ok(schedule.makespan)
+                );
+                if accept {
+                    for (task, slot) in schedule.slots.iter().enumerate() {
+                        assert_eq!(order.ends[task], slot.fragment.end);
+                        assert_eq!(order.assignments[task].machine, slot.machine);
+                    }
+                }
+            } else {
+                cyclic += 1;
+            }
+            let decoded = order.full_decode(&shop).unwrap();
+            assert_eq!(decoded.makespan, order.makespan);
+            for (slot, &end) in decoded.slots.iter().zip(&order.ends) {
+                assert_eq!(slot.fragment.end, end);
+            }
+        }
+        assert!(cyclic >= 100 && feasible >= 100);
     }
 }
