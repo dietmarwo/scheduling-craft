@@ -55,8 +55,8 @@ table completed, the objective is provably minimal at zero, the sequence is
 unique, or the beam accounted for every possible improvement by exploration,
 dominance or a lower bound. The recorded objective is an exact integer.
 
-A shorter horizon returns no feasible schedule and a longer horizon is
-outside the experimental API's contract. A warm start must pass the compact
+A shorter horizon returns no feasible schedule. A longer horizon is
+rejected with an error (`ValueError` in Python). A warm start must pass the compact
 schedule checker. Python takes one worker and accepts the shared cancellation
 token. Diagnostics include expanded states, peak beam vector bytes, width,
 number of passes and the first time a beam path matched or improved on the
@@ -68,3 +68,10 @@ new proof. Leave additional time for scheduling delays and output.
 
 The offline `benchmarks/tardiness_beam.py` driver compares checked results
 with the original solver and the DIDPPy CABS control.
+
+**Measured** at one second against DIDPPy 0.11.1 (CABS), recorded when the
+search was added. On 60 generated cases with 24–40 jobs the beam was better
+once and equal 59 times; it proved all 60 optimal, DIDPPy 58. On 75
+OR-Library instances with 40, 50 and 100 jobs it was better 46 times and
+equal 29 times; it proved 35, DIDPPy 24. It matched every objective that
+DIDPPy proved. A beam objective without `beam.optimal` is not a proof.

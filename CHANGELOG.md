@@ -7,9 +7,49 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 
 ## [Unreleased]
 
-- Improve nonpreemptive flexible job-shop search with critical moves, bounded tabu search and restarts. Add two-operation repair with checked output and an optional isolated CP-SAT control.
-- Add opt-in backward beam search for compact tardiness on one machine, with a separate proof indicator and work statistics.
-- Add paired scheduling comparisons and isolated external model checks under benchmarks.
+## [0.1.0a5] - 2026-12-15
+
+A stronger nonpreemptive flexible job-shop search and an opt-in exact-leaning
+search for single-machine compact tardiness. All other models are unchanged.
+
+### Changed
+- **Flexible job shop without preemption.** `solve` now continues after
+  construction with a search over machine orders: incremental completion
+  times with cycle checks, moves across critical blocks, paired moves of two
+  consecutive critical operations, operation tabu, and restarts that mix
+  fresh priority decodes with the best orders. Every new incumbent is fully
+  decoded and checked. The preemptive path is unchanged. The default one
+  million work units can end a run after a few seconds; raise `max_moves`
+  for longer time limits ([guide](docs/flexible.md#longer-time-limits)).
+- Flexible decoding now also stops on cancellation, not only at the time
+  limit.
+
+### Added
+- `scheduling_craft.tardiness_beam.solve` (Rust:
+  `parallel::compact_tardiness::solve_one_machine_beam`, `BeamBound`,
+  `BeamStats`) for one machine with horizon equal to the total processing
+  time. Backward subset search with dominance rules and a lower bound; a
+  dense table up to 18 jobs, a widening beam for 19–128 jobs under a 64 MiB
+  cap. `result.beam.optimal` reports a proof; `result.beam.time_guard` an
+  early stop that kept the incumbent.
+- `scheduling_craft.flexible_cp.solve` and `repair` (`cp` extra): a CP-SAT
+  control for nonpreemptive flexible shops, run in a fresh interpreter within
+  the caller's deadline. Returns a checked witness or `None`.
+- Benchmarks: `flexible_qualification.py` and `flexible_report.py` (paired
+  flexible-shop runs against PyJobShop and CP-SAT), `tardiness_beam.py`
+  (against DIDPPy), `s3_controls/` (projects, rosters, line balancing and
+  duties against external solvers), and the `flexible_region` and
+  `tardiness_beam_benchmark` Rust examples.
+
+### Results
+Recorded when the changes were made; see the guides for conditions.
+- Flexible shops, 3 s, 96 generated cases: 4.44% shorter makespan than the
+  previous solver, 15.85% shorter than PyJobShop 0.0.9. At 9.5 s with 20
+  million work units: level with PyJobShop overall (0.01% shorter), 1.17%
+  longer on the 5-machine, 12-job family.
+- Single-machine tardiness, 1 s: better than or equal to DIDPPy 0.11.1 CABS on
+  all 60 generated and 75 OR-Library cases, matching every objective DIDPPy
+  proved.
 
 ## [0.1.0a4] - 2026-12-14
 
@@ -51,5 +91,6 @@ package is published on PyPI; the Rust crate is not published on crates.io.
 - `scheduling_craft.__version__` reports the PyPI version (`0.1.0a4`). The
   import check against the extension's Cargo version is unchanged.
 
-[Unreleased]: https://github.com/dietmarwo/scheduling-craft/compare/v0.1.0a4...HEAD
+[Unreleased]: https://github.com/dietmarwo/scheduling-craft/compare/v0.1.0a5...HEAD
+[0.1.0a5]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.1.0a5
 [0.1.0a4]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.1.0a4

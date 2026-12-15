@@ -8,6 +8,8 @@ Relocations recompute the completion times of tasks reachable from the edited ar
 
 ## Native development measurements
 
+In this section, V1 is the search described above, the version that ships. The variants are experiments that were not adopted.
+
 The development comparison used every fourth instance in the 96-case generator with namespace `602000`, separate from the qualification namespace `610000`. Both methods used one pinned CPU, seed 41, and a 0.22-second wall allowance per case. The original solver was restarted with successive seeds within the allowance. All reported objectives were checked through the native CLI.
 
 | Machines | Cases | Wins / ties / losses against original restarts | Mean makespan change | Candidate median moves | Original median moves |
