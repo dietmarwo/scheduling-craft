@@ -70,7 +70,7 @@ Prebuilt wheels on [PyPI](https://pypi.org/project/scheduling-craft/) cover CPyt
 python -m pip install scheduling-craft
 ```
 
-The 0.1 releases are alphas; pin the version (`scheduling-craft==0.1.0a4`) for reproducible runs. To build from the repository root instead, use CPython 3.10 or newer, a C linker and recent stable Rust (tested with 1.90 and 1.97):
+The 0.1 releases are alphas; pin the version (`scheduling-craft==0.1.0a5`) for reproducible runs. To build from the repository root instead, use CPython 3.10 or newer, a C linker and recent stable Rust (tested with 1.90 and 1.97):
 
 ```sh
 python -m pip install .
@@ -96,7 +96,7 @@ The two final loads are 15 and 15. For a single budget, call `solve(p, limits=..
 ## Search limits and status
 
 - `feasible` means the returned witness passed the full model checker. `no_incumbent` means the search has no witness. Neither status proves optimality or infeasibility. A finite neighborhood may finish before its time limit.
-- `Limits` defaults to one second, one million model-specific work units, seed 41 and one worker. A work unit can mean a search node, a trial move, a batch of columns or a construction attempt. Use fixed work and generous time for reproducibility.
+- `Limits` defaults to one second, one million model-specific work units, seed 41 and one worker. A work unit can mean a search node, a trial move, a batch of columns or a construction attempt. Use fixed work and generous time for reproducibility. The work cap can end a search well before its time limit; `stop_reason` is then `work_limit`. For long budgets raise `max_moves` as well, for example for [flexible shops](docs/flexible.md#longer-time-limits).
 - The optional second worker runs an independent seed with the same work cap and shared time allowance. Python returns the better checked answer. Moves are summed. First feasibility is the earliest reported time, while seed, improvements and stop reason describe the selected worker. Deterministic methods can repeat work.
 - Pass a `sc.Cancellation()` object as `cancel=` and call its `cancel()` from another thread. Rust releases the GIL during search. Stopping is cooperative. Large validation, sorting, serialization and external backend calls can run past the requested time. Use a separate process and a safety margin for a hard deadline.
 - Counters use the native monotonic clock. Integer costs cross the common API as double precision, so keep exact comparisons below 2^53. A witness carries decisions only. An external application should always verify exported IDs, units and cost.
@@ -129,7 +129,7 @@ The CLI reads one JSON object with `problem` and optional `solution` on standard
 
 ## Optional comparisons and development
 
-Install `.[cp]` for the OR-Tools job shop comparison or `.[mip]` for HiGHS duty selection and SciPy dispatch. The LP-IP-craft comparison needs a separate build exposing its partition API. These controls are explicit calls. [Method notes and boundaries](docs/reference-mapping.md) describe what each control tests.
+Install `.[cp]` for the OR-Tools job shop comparison and the [flexible-shop CP-SAT control](docs/flexible_cp.md) (`scheduling_craft.flexible_cp`), or `.[mip]` for HiGHS duty selection and SciPy dispatch. The [single-machine tardiness beam](docs/compact_tardiness.md#experimental-single-machine-search) (`scheduling_craft.tardiness_beam`) is native and needs no extra. The LP-IP-craft comparison needs a separate build exposing its partition API. These controls are explicit calls. [Method notes and boundaries](docs/reference-mapping.md) describe what each control tests.
 
 ```sh
 cargo fmt --all --check

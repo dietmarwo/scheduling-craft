@@ -11,8 +11,8 @@ from typing import Any
 from . import _native, energy, parallel, project, roster, shop, transit, scenario, terminal
 from ._native import Cancellation as Cancellation
 
-__version__ = "0.1.0a4"
-_NATIVE_VERSION = "0.1.0-alpha.4"
+__version__ = "0.1.0a5"
+_NATIVE_VERSION = "0.1.0-alpha.5"
 if _native.__version__ != _NATIVE_VERSION:
     raise ImportError(f"Stale scheduling-craft extension {_native.__version__}. "
                       "Reinstall the matching wheel.")

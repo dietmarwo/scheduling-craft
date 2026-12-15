@@ -1,6 +1,7 @@
 //! All domain types and solver code live in the Rust library.
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
+use scheduling_craft::parallel::compact_tardiness::{run_one_machine_beam_json, BeamBound};
 use scheduling_craft::{run_json, Budget, Cancellation, MODELS};
 
 #[pyclass(name = "Cancellation", frozen, module = "scheduling_craft._native")]
@@ -39,10 +40,36 @@ fn run(
         .map_err(|_| PyRuntimeError::new_err("native solver panicked, no solution returned"))?
         .map_err(PyValueError::new_err)
 }
+#[pyfunction]
+fn run_tardiness_beam(
+    py: Python<'_>,
+    request: &str,
+    bound: &str,
+    seconds: f64,
+    seed: u64,
+    max_moves: u64,
+    token: &Token,
+) -> PyResult<String> {
+    if !seconds.is_finite() || seconds < 0. {
+        return Err(PyValueError::new_err("invalid seconds"));
+    }
+    let bound = match bound {
+        "zero" => BeamBound::Zero,
+        "earliest" => BeamBound::EarliestCompletion,
+        _ => return Err(PyValueError::new_err("unknown tardiness beam bound")),
+    };
+    let budget = Budget::new(seconds, max_moves, seed).with_cancellation(token.0.clone());
+    py.detach(move || {
+        std::panic::catch_unwind(|| run_one_machine_beam_json(request, bound, budget))
+    })
+    .map_err(|_| PyRuntimeError::new_err("native solver panicked, no solution returned"))?
+    .map_err(PyValueError::new_err)
+}
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Token>()?;
     m.add_function(wrap_pyfunction!(run, m)?)?;
+    m.add_function(wrap_pyfunction!(run_tardiness_beam, m)?)?;
     m.add("MODELS", MODELS.to_vec())?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())

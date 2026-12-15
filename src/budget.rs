@@ -79,7 +79,10 @@ impl Budget {
         (self.seconds - self.elapsed()).max(0.)
     }
     pub fn stopped(&self) -> bool {
-        self.moves >= self.limit || self.cancel.cancelled() || self.remaining() <= 0.
+        self.moves >= self.limit || self.interrupted()
+    }
+    pub(crate) fn interrupted(&self) -> bool {
+        self.cancel.cancelled() || self.remaining() <= 0.
     }
     pub fn tick(&mut self) -> bool {
         if self.stopped() {
