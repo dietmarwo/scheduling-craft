@@ -48,7 +48,7 @@ The first upload creates the project on PyPI and turns the pending publisher int
 
 4. **Tag.** On GitHub → Releases → Draft a new release → "Choose a tag" → type `v0.1.0a4` → "Create new tag on publish", target `main`. Paste the changelog section as the description, tick "Set as a pre-release" for an alpha, beta or release candidate, and publish. Creating the tag starts the workflow. From a computer, `git tag -a v0.1.0a4 -m "scheduling-craft 0.1.0a4" && git push origin v0.1.0a4` does the same.
 
-5. **Watch the run.** Actions → python-release → the run for the tag. If the environment requires a reviewer, approve the `publish` job.
+5. **Watch the run.** Actions → python-release → the run for the tag. If the environment requires a reviewer, approve the `publish` job. The upload does not wait for `test-macos-arm64`: GitHub often has no macOS arm64 runner free and cancels such jobs. Check that job afterwards and re-run it if it was cancelled; a failure there means a fix in a follow-up release.
 
 6. **Verify the upload** in a fresh environment outside the checkout:
 
@@ -62,4 +62,4 @@ The first upload creates the project on PyPI and turns the pending publisher int
 
 ## Platforms
 
-Wheels: Linux x86-64 and aarch64 (manylinux2014), macOS x86-64 and arm64, Windows x64, each tested on CPython 3.10 and 3.14. Anything else installs from the source distribution, which needs Rust.
+Wheels: Linux x86-64 and aarch64 (manylinux2014), macOS x86-64 and arm64, Windows x64, each tested on CPython 3.10 and 3.14. The macOS arm64 test is best effort and does not gate the upload; see step 5. Anything else installs from the source distribution, which needs Rust.

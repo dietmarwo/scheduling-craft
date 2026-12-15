@@ -7,10 +7,12 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 
 ## [Unreleased]
 
-## [0.1.0a5] - 2026-12-15
+## [0.1.0] - 2026-12-15
 
 A stronger nonpreemptive flexible job-shop search and an opt-in exact-leaning
 search for single-machine compact tardiness. All other models are unchanged.
+This is the first release without a pre-release marker. It replaces 0.1.0a5,
+which was tagged but never uploaded to PyPI.
 
 ### Changed
 - **Flexible job shop without preemption.** `solve` now continues after
@@ -23,6 +25,9 @@ search for single-machine compact tardiness. All other models are unchanged.
   for longer time limits ([guide](docs/flexible.md#longer-time-limits)).
 - Flexible decoding now also stops on cancellation, not only at the time
   limit.
+- Release workflow: the macOS arm64 wheel is still built and checked, but
+  its test no longer gates the PyPI upload, because GitHub often cannot
+  provide a runner for it.
 
 ### Added
 - `scheduling_craft.tardiness_beam.solve` (Rust:
@@ -91,6 +96,6 @@ package is published on PyPI; the Rust crate is not published on crates.io.
 - `scheduling_craft.__version__` reports the PyPI version (`0.1.0a4`). The
   import check against the extension's Cargo version is unchanged.
 
-[Unreleased]: https://github.com/dietmarwo/scheduling-craft/compare/v0.1.0a5...HEAD
-[0.1.0a5]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.1.0a5
+[Unreleased]: https://github.com/dietmarwo/scheduling-craft/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.1.0
 [0.1.0a4]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.1.0a4
