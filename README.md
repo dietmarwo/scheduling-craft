@@ -6,7 +6,7 @@
 
 42 native scheduling solvers for Rust and Python. Each model has a bounded search or witness constructor and a checker that recomputes feasibility and objective from a proposed schedule. TreeProfit maximizes expected profit. The other native models minimize cost. The core uses Rust, Serde and JSON. It needs no external solver at runtime.
 
-This is an alpha build. Each model supports the specific assumptions in its guide.
+Development status: alpha. Each model supports the specific assumptions in its guide.
 
 | Python model | Objective | Guide and example |
 |---|---|---|
@@ -74,7 +74,7 @@ Prebuilt wheels on [PyPI](https://pypi.org/project/scheduling-craft/) cover CPyt
 python -m pip install scheduling-craft
 ```
 
-The 0.1 releases are alphas; pin the version (`scheduling-craft==0.1.0a5`) for reproducible runs. To build from the repository root instead, use CPython 3.10 or newer, a C linker and recent stable Rust (tested with 1.90 and 1.97):
+Pin the version (`scheduling-craft==0.1.0`) for reproducible runs; the API can still change before 1.0. To build from the repository root instead, use CPython 3.10 or newer, a C linker and recent stable Rust (tested with 1.90 and 1.97):
 
 ```sh
 python -m pip install .
