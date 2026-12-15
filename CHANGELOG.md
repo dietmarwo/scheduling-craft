@@ -25,9 +25,10 @@ which was tagged but never uploaded to PyPI.
   for longer time limits ([guide](docs/flexible.md#longer-time-limits)).
 - Flexible decoding now also stops on cancellation, not only at the time
   limit.
-- Release workflow: the macOS arm64 wheel is still built and checked, but
-  its test no longer gates the PyPI upload, because GitHub often cannot
-  provide a runner for it.
+- Release workflow: each macOS wheel is built and tested in one job. If
+  GitHub cancels that job for want of a runner, the upload goes ahead
+  without that wheel, and re-running the job adds it later. A failing macOS
+  build or test still blocks the upload.
 
 ### Added
 - `scheduling_craft.tardiness_beam.solve` (Rust:
