@@ -11,8 +11,8 @@ from typing import Any
 from . import _native, energy, parallel, project, roster, shop, transit, scenario, terminal
 from ._native import Cancellation as Cancellation
 
-__version__ = "0.1.0"
-_NATIVE_VERSION = "0.1.0"
+__version__ = "0.1.1"
+_NATIVE_VERSION = "0.1.1"
 if _native.__version__ != _NATIVE_VERSION:
     raise ImportError(f"Stale scheduling-craft extension {_native.__version__}. "
                       "Reinstall the matching wheel.")
@@ -54,19 +54,21 @@ Solution = dict[str, Any]
 
 @dataclass(frozen=True)
 class Limits:
-    """One cooperative deadline. Each independent worker has its own work limit."""
+    """One cooperative deadline. Pass max_moves=None for a time-only budget."""
     seconds: float = 1.0
-    max_moves: int = 1_000_000
+    max_moves: int | None = 1_000_000
     seed: int = 41
     workers: int = 1
 
     def __post_init__(self) -> None:
         if type(self.seconds) not in (int, float) or not isfinite(self.seconds) or self.seconds < 0:
             raise ValueError("seconds must be finite and nonnegative")
-        for name in ("max_moves", "seed"):
-            n = getattr(self, name)
-            if type(n) is not int or not 0 <= n < 2**64:
-                raise ValueError(f"{name} must be a nonnegative 64-bit integer")
+        if self.max_moves is not None and (
+            type(self.max_moves) is not int or not 0 <= self.max_moves < 2**64
+        ):
+            raise ValueError("max_moves must be None or a nonnegative 64-bit integer")
+        if type(self.seed) is not int or not 0 <= self.seed < 2**64:
+            raise ValueError("seed must be a nonnegative 64-bit integer")
         if type(self.workers) is not int or self.workers not in (1, 2):
             raise ValueError("choose one or two workers")
 
@@ -128,11 +130,16 @@ def _search(problem: Problem, action: str, initial: Solution | None, limits: Lim
     start = perf_counter()
     request = _encode(problem, initial)
     token = cancel if cancel is not None else Cancellation()
+    search_seconds = limits.seconds
+    if limits.max_moves is None:
+        # Leave time for the mandatory result audit and Python result handling.
+        # Keep most of a short allowance available for construction.
+        search_seconds -= min(0.030, 0.1 * search_seconds)
 
     def worker(index: int) -> dict:
         seed = (limits.seed + index * 0x9E3779B97F4A7C15) % 2**64
         setup = perf_counter() - start
-        item = json.loads(_native.run(problem.model, action, request, max(0., limits.seconds - setup),
+        item = json.loads(_native.run(problem.model, action, request, max(0., search_seconds - setup),
                                       seed, limits.max_moves, token))
         t = item["stats"]["first_feasible_seconds"]
         if t is not None:

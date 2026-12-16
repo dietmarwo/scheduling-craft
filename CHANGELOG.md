@@ -5,16 +5,14 @@ All notable changes to scheduling-craft are listed here. The format follows
 versions of the Python package; the Rust crate carries the matching SemVer
 version (`0.1.0a4` = `0.1.0-alpha.4`).
 
-## [Unreleased]
-
-### Changed
-
-- Releases: macOS jobs no longer gate the PyPI upload during the FrontierOR
-  competition. Linux and Windows wheels and the source distribution are
-  published as soon as they pass; macOS wheels follow when their jobs succeed.
+## [0.1.1] - Unreleased
 
 ### Added
 
+- For a time-only search, pass `Limits(max_moves=None)` with finite,
+  nonnegative seconds. The CLI accepts `none` in the work-cap argument.
+  The default cap is one million work units. Time-only runs can visit
+  different events before their deadlines, so trace hashes can vary.
 - `benchmarks/s3_controls/campaign*.py`: matched external controls for 36 native
   models, each with a seeded generator, an OR-Tools, HiGHS or PyJobShop
   formulation and independent witness verification. The campaign report
@@ -22,6 +20,34 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
   and 60 seconds against the 0.1.0 wheel: the external control has the better
   mean at 60 seconds on 23 models, by more than 1% on 12. Library code and
   defaults are unchanged.
+
+### Changed
+
+- Reserve up to 30 ms of the Python time-only search allowance for the final
+  audit and result handling.
+- Exclude `docs/images/` from the source distribution.
+- Releases: macOS jobs no longer gate the PyPI upload during the FrontierOR
+  competition. Linux and Windows wheels and the source distribution are
+  published as soon as they pass; macOS wheels follow when their jobs succeed.
+
+### Finite search
+
+With a two-second time-only budget, the following native models reported
+`completed` on their bundled examples. Larger instances may reach the
+deadline before the search finishes.
+
+- `air_traffic`, `baggage`, `batch`, `bus_timetable`, `calendar_project`,
+  `common_commitment`, `compact_tardiness`, `crane_profile`, `crew_recovery`,
+  `crew_roster`, `cyclic_berth`, `depot_routes`, `duty_partition`, `flexible`,
+  `gantry`, `lag_packing`, `late_jobs`, `line_balance`, `load_balance`,
+  `lock_quay`, `multimode_rcpsp`, `no_wait`, `order_windows`, `peak_cost`,
+  `personal_roster`, `quay_calls`, `rail_timetable`, `robust_appointments`,
+  `scenario_assignment`, `shift_roster`, `surgery`, `surgery_recourse`,
+  `tree_profit`, `u_line`, `unit_commitment`, `vehicle_crew`,
+  `weighted_completion`, `weighted_tardiness`.
+
+The bundled examples for `flow_shop`, `job_shop`, `lot_sizing` and
+`nurse_scheduling` reported `time_limit`.
 
 ## [0.1.0] - 2026-12-15
 
@@ -113,6 +139,6 @@ package is published on PyPI; the Rust crate is not published on crates.io.
 - `scheduling_craft.__version__` reports the PyPI version (`0.1.0a4`). The
   import check against the extension's Cargo version is unchanged.
 
-[Unreleased]: https://github.com/dietmarwo/scheduling-craft/compare/v0.1.0...HEAD
+[0.1.1]: https://github.com/dietmarwo/scheduling-craft/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.1.0
 [0.1.0a4]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.1.0a4

@@ -36,7 +36,9 @@ class TardinessBeamTests(unittest.TestCase):
         self.assertIsInstance(result.objective, int)
         cancel = sc.Cancellation()
         cancel.cancel()
-        stopped = tardiness_beam.solve(problem, initial=result.solution, cancel=cancel)
+        stopped = tardiness_beam.solve(
+            problem, initial=result.solution, cancel=cancel, limits=sc.Limits(max_moves=None)
+        )
         self.assertEqual(stopped.stop_reason, "cancelled")
         self.assertEqual(stopped.objective, result.objective)
         self.assertEqual(stopped.solution, result.solution)
