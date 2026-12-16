@@ -68,3 +68,47 @@ taskset -c 8 "$cp_python" -B -m benchmarks.s3_controls.run duty_cp \
 ```
 
 Run the other groups and budgets from the table with the matching backend environment. Use `roster` with the CP environment and `line` with the DP/MIP environment. The summary expects complete paired data within each included family and budget. The fixtures cover exact tiny project and line cases, exhaustive nurse block repair, a zero-duration material-consuming activity and fractional duty costs.
+
+## Scheduling campaign at 10 and 60 seconds
+
+The increment 7 campaign adds 36 controls for the native models without an
+earlier external comparison in the plan. The earlier four controls remain
+available under `run.py`. JobShop and Flexible already have CP-SAT controls
+in the package. Four additional energy models use Python solver backends and
+have no separate native arm.
+
+Each control specifies a fresh seeded generator, an external formulation,
+and independent Python witness verification. The runner times already imported
+single-worker solvers on one pinned CPU, randomizes arm order per seed, includes
+model setup and witness extraction, and checks each final witness after timing.
+Use the 0.1.0 wheel for direct replay. The campaign used seeds 78000–78023
+and the release wheel's default limit of 1,000,000 moves in addition to each
+requested deadline. Actual solve times and stop reasons are in the receipts.
+
+Run each batch in its own process. CP-SAT and the separately packaged HiGHS
+can load incompatible shared libraries when imported into the same interpreter.
+The PyJobShop controls extend the published 0.0.9 CP-SAT model with additional
+resource or packing constraints and use OR-Tools' incumbent callback.
+
+```sh
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+
+taskset -c 4 "$python" -B -m benchmarks.s3_controls.campaign run \
+    --models vehicle_crew crew_recovery baggage crane_profile \
+    --output "$results/fast-cp.jsonl"
+taskset -c 4 "$python" -B -m benchmarks.s3_controls.campaign run \
+    --models unit_commitment common_commitment tree_profit \
+    --output "$results/energy.jsonl"
+taskset -c 4 "$pyjobshop_python" -B -m benchmarks.s3_controls.campaign run \
+    --models calendar_project peak_cost --output "$results/project.jsonl"
+
+"$python" -B -m benchmarks.s3_controls.campaign verify "$results"/*.jsonl
+"$python" -B -m benchmarks.s3_controls.campaign summarize "$results"/*.jsonl
+```
+
+The output appends and resumes by model, budget, seed and arm. Replay on
+the original CPU and in the original backend environment. The runner checks
+the input digest, wheel and backend package versions and work limit before
+skipping an existing row. Use the same source revision for reproducible
+replay and one writer for each output file. The full model and budget
+matrix and follow-up criteria are in [increment7-results.md](increment7-results.md).
