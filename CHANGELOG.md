@@ -9,6 +9,7 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 
 ### Added
 
+- Coordinate duty completions with the opt-in `crew-recovery-search` feature.
 - Add coverage-preserving transfers to the shift roster window repair.
 - Use seeded two- and three-nurse exchanges to repair penalized personal rosters.
 - Personal rostering has an opt-in native search under the Cargo feature `personal-search`.

@@ -25,3 +25,4 @@ overflow-checks = true
 appointment-search = []
 shift-search = []
 personal-search = []
+crew-recovery-search = []

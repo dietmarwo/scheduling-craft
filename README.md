@@ -154,6 +154,10 @@ Enumerate feasible complete rows when there are at most 24 nurses, 64 day-shift 
 
 For penalized demand, combine daily shift and skill choices using lower bounds on remaining row penalties. The joint search is limited to 10 nurses, 16 days, 60,000 total shift rows and 30,000 combinations on any day. Larger rosters can still repair shortages or preferences through exchanges between nurses. A final full check protects the previous solution. Minimum and exact coverage use the existing search. When the first repair stalls, try seeded block rotations between two or three nurses and edits focused on unmet preferences. The walk may cross a plateau, but only a complete checked improvement replaces the incumbent. Excessive preference lists skip this stage.
 
+### Crew recovery · `crew-recovery-search`
+
+Build alternative completions and select one per duty. Duties may cover the same task. A task left uncovered incurs one cancellation penalty. For up to 18 tasks and 16 duties, the search can split duties into two groups and combine coverage masks. Each group is limited to two million combinations. A bounded branch-and-bound search handles larger combinations. Route generation, retained options and task storage have separate limits. Search can finish without enumerating every route.
+
 ## Optional comparisons and development
 
 Install `.[cp]` for the OR-Tools job shop comparison and the [flexible-shop CP-SAT control](docs/flexible_cp.md) (`scheduling_craft.flexible_cp`), or `.[mip]` for HiGHS duty selection and SciPy dispatch. The [single-machine tardiness beam](docs/compact_tardiness.md#experimental-single-machine-search) (`scheduling_craft.tardiness_beam`) is native and needs no extra. The LP-IP-craft comparison needs a separate build exposing its partition API. These controls are explicit calls. [Method notes and boundaries](docs/reference-mapping.md) describe what each control tests.
