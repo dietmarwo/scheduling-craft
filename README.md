@@ -158,6 +158,10 @@ For penalized demand, combine daily shift and skill choices using lower bounds o
 
 Build alternative completions and select one per duty. Duties may cover the same task. A task left uncovered incurs one cancellation penalty. For up to 18 tasks and 16 duties, the search can split duties into two groups and combine coverage masks. Each group is limited to two million combinations. A bounded branch-and-bound search handles larger combinations. Route generation, retained options and task storage have separate limits. Search can finish without enumerating every route.
 
+### Lot sizing · `lot-sizing-search`
+
+For small instances, enumerate setup sequences and solve for production quantities across machines and periods using a bounded two-phase simplex method. The model accounts for setup carryover, minimum lots and cumulative demand. Enumeration visits at most 4,096 nodes. Larger models can still reoptimize selected fixed sequences within the tableau limits. A search move may include a bounded linear solve. All quantities must pass the schedule checker.
+
 ## Optional comparisons and development
 
 Install `.[cp]` for the OR-Tools job shop comparison and the [flexible-shop CP-SAT control](docs/flexible_cp.md) (`scheduling_craft.flexible_cp`), or `.[mip]` for HiGHS duty selection and SciPy dispatch. The [single-machine tardiness beam](docs/compact_tardiness.md#experimental-single-machine-search) (`scheduling_craft.tardiness_beam`) is native and needs no extra. The LP-IP-craft comparison needs a separate build exposing its partition API. These controls are explicit calls. [Method notes and boundaries](docs/reference-mapping.md) describe what each control tests.
