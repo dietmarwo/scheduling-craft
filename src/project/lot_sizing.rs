@@ -619,12 +619,16 @@ pub fn solve(
     loop {
         #[cfg(feature = "lot-sizing-search")]
         if trial == 1 && !budget.construct_only() {
+            let before = best_cost;
             reoptimize = !search::paths(p, &mut best, &mut best_cost, budget);
             if best_cost <= EPS {
                 break;
             }
-            working.clone_from(&best);
-            working_cost = best_cost;
+            // Leave the default trajectory untouched unless the enumeration improved it.
+            if best_cost < before {
+                working.clone_from(&best);
+                working_cost = best_cost;
+            }
         }
         if !budget.tick() {
             break;
@@ -890,10 +894,16 @@ mod tests {
         let solution = solve(&p, Some(&warm), &mut limited).unwrap().unwrap();
         assert!(check(&p, &solution).unwrap() <= warm_cost);
         assert_eq!(limited.moves(), 1);
-        let mut budget = Budget::new(1.0, 100, 7);
+        // Below the enumeration share the default trajectory runs unchanged.
+        let mut small = Budget::new(1.0, 1000, 7);
+        let (mut none, mut cost) = (None, f64::INFINITY);
+        assert!(search::paths(&p, &mut none, &mut cost, &mut small));
+        assert!(none.is_none() && small.moves() == 0);
+        let limit = 1 << 17;
+        let mut budget = Budget::new(10.0, limit, 7);
         let solution = solve(&p, Some(&warm), &mut budget).unwrap().unwrap();
         assert_eq!(check(&p, &solution).unwrap(), 2.75);
-        assert!(budget.moves() <= 100);
+        assert!(budget.moves() <= limit);
     }
 
     #[test]

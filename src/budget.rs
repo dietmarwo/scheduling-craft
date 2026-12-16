@@ -84,6 +84,10 @@ impl Budget {
     pub(crate) fn interrupted(&self) -> bool {
         self.cancel.cancelled() || self.remaining() <= 0.
     }
+    #[cfg(feature = "lot-sizing-search")]
+    pub(crate) fn remaining_moves(&self) -> u64 {
+        self.limit.saturating_sub(self.moves)
+    }
     pub fn tick(&mut self) -> bool {
         if self.stopped() {
             return false;

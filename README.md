@@ -160,7 +160,7 @@ Build alternative completions and select one per duty. Duties may cover the same
 
 ### Lot sizing · `lot-sizing-search`
 
-For small instances, enumerate setup sequences and solve for production quantities across machines and periods using a bounded two-phase simplex method. The model accounts for setup carryover, minimum lots and cumulative demand. Enumeration visits at most 4,096 nodes. Larger models can still reoptimize selected fixed sequences within the tableau limits. A search move may include a bounded linear solve. All quantities must pass the schedule checker.
+For small instances, enumerate setup sequences and solve for production quantities across machines and periods using a bounded two-phase simplex method. The model accounts for setup carryover, minimum lots and cumulative demand. Enumeration visits at most 4,096 nodes and runs only when at most a sixteenth of the remaining work cap (at least 65,536 moves) and of the remaining time would be spent on it; smaller work caps keep the default search unchanged. Larger models can still reoptimize selected fixed sequences within the tableau limits. A search move may include a bounded linear solve. All quantities must pass the schedule checker.
 
 ### Baggage handling · `baggage-search`
 

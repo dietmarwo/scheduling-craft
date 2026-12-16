@@ -6,6 +6,10 @@ mod linear;
 const MAX_VARIABLES: usize = 96;
 const MAX_CONSTRAINTS: usize = 768;
 const PATH_NODES: usize = 4096;
+// The enumeration runs before the local search and must not starve it. Start it
+// only when it can use at most this fraction of the remaining moves, and stop it
+// after the same fraction of the remaining time.
+const PATH_SHARE: u64 = 16;
 
 /// Add one production variable for each contiguous item visit in each period.
 /// A visit that spans periods has separate variables and shares one minimum.
@@ -139,6 +143,11 @@ pub(super) fn paths(
 ) -> bool {
     let n = p.demands.len();
     let horizon = p.demands[0].len();
+    // Below the share, skip enumeration and quantity reoptimization alike so that
+    // a small work cap keeps the default local-search trajectory.
+    if budget.remaining_moves() / PATH_SHARE < PATH_NODES as u64 {
+        return true;
+    }
     // Limit recursion depth and avoid enumerating an unbounded setup alphabet.
     if n * p.machines.len() * horizon > 64 || budget.stopped() {
         return false;
@@ -152,12 +161,14 @@ pub(super) fn paths(
     if max_visits > 48 {
         return false;
     }
+    let deadline = budget.elapsed() + budget.remaining() / PATH_SHARE as f64;
     let mut search = Enumeration {
         p,
         horizon,
         best,
         cost,
         budget,
+        deadline,
         nodes: 0,
         path: Solution {
             machines: vec![
@@ -170,7 +181,7 @@ pub(super) fn paths(
         },
     };
     search.open(0, 0.0);
-    search.nodes < PATH_NODES && !search.budget.stopped()
+    search.nodes < PATH_NODES && !search.budget.stopped() && search.budget.elapsed() < deadline
 }
 
 struct Enumeration<'a> {
@@ -179,6 +190,7 @@ struct Enumeration<'a> {
     best: &'a mut Option<Solution>,
     cost: &'a mut f64,
     budget: &'a mut Budget,
+    deadline: f64,
     nodes: usize,
     path: Solution,
 }
@@ -207,7 +219,10 @@ impl Enumeration<'_> {
     }
 
     fn finished(&self) -> bool {
-        self.nodes == PATH_NODES || self.budget.stopped() || *self.cost <= EPS
+        self.nodes == PATH_NODES
+            || self.budget.stopped()
+            || *self.cost <= EPS
+            || self.budget.elapsed() >= self.deadline
     }
 
     fn period(&mut self, k: usize, t: usize, state: usize, cost: f64) {
