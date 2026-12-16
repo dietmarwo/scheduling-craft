@@ -146,6 +146,10 @@ These searches use the shared cooperative limits and return checked feasible wit
 
 For convex patient costs encoded by assignment-gated affine lower bounds, optimize the order and times when the profiles are position independent. For position-dependent profiles, keep the incumbent or initial order and pool adjacent blocks of appointment times until their minimizers are nondecreasing. The specialized path requires redundant inactive rows, nonnegative recourse weights and no coupling across patients. Other models retain the existing constructor or warm start.
 
+### Shift rostering · `shift-search`
+
+Enumerate feasible complete rows when there are at most 24 nurses, 64 day-shift cells and 65,536 total candidate rows before filtering. Use staffing bounds, projected prices and memoization to coordinate row choices. A second search reassigns pairs of nurses over short windows and separated days, including on longer horizons. It checks complete rows before accepting an improvement.
+
 ## Optional comparisons and development
 
 Install `.[cp]` for the OR-Tools job shop comparison and the [flexible-shop CP-SAT control](docs/flexible_cp.md) (`scheduling_craft.flexible_cp`), or `.[mip]` for HiGHS duty selection and SciPy dispatch. The [single-machine tardiness beam](docs/compact_tardiness.md#experimental-single-machine-search) (`scheduling_craft.tardiness_beam`) is native and needs no extra. The LP-IP-craft comparison needs a separate build exposing its partition API. These controls are explicit calls. [Method notes and boundaries](docs/reference-mapping.md) describe what each control tests.

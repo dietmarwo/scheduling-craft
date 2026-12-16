@@ -2,6 +2,11 @@ use crate::Budget;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+#[cfg(feature = "shift-search")]
+mod patterns;
+#[cfg(feature = "shift-search")]
+mod windows;
+
 const MAX_SHIFTS: usize = 16;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -471,6 +476,10 @@ pub fn solve(
                     changed = true;
                 }
             } else if !current {
+                #[cfg(feature = "shift-search")]
+                if !budget.construct_only() && !budget.stopped() {
+                    return Ok(patterns::improve(p, &request_costs, best.as_ref(), budget).or(best));
+                }
                 return Ok(best);
             }
             adjust(&mut staffing, &schedule.assignments[i], true);
@@ -485,6 +494,13 @@ pub fn solve(
             staffing = counts(p, &schedule);
             budget.record(check(p, &schedule)?);
             best = Some(schedule.clone());
+        }
+    }
+    #[cfg(feature = "shift-search")]
+    if !budget.construct_only() && !budget.stopped() {
+        best = patterns::improve(p, &request_costs, best.as_ref(), budget).or(best);
+        if let Some(incumbent) = &mut best {
+            windows::improve(p, &request_costs, incumbent, budget)?;
         }
     }
     Ok(best)
@@ -745,6 +761,67 @@ mod tests {
             comparisons += 1;
         }
         assert!(comparisons >= 100);
+    }
+
+    #[cfg(feature = "shift-search")]
+    #[test]
+    fn complete_patterns_exchange_work_across_disjoint_days() {
+        let nurse = Nurse {
+            max_shifts: vec![1],
+            min_minutes: 1,
+            max_minutes: 1,
+            min_work_run: 1,
+            max_work_run: 1,
+            min_rest_run: 1,
+            max_weekends: 0,
+            unavailable: vec![1, 2],
+        };
+        let p = Problem {
+            shift_minutes: vec![1],
+            nurses: vec![nurse.clone(), nurse],
+            coverage: [1, 0, 0, 1]
+                .into_iter()
+                .map(|preferred| {
+                    vec![Coverage {
+                        preferred,
+                        under: 20.,
+                        over: 20.,
+                    }]
+                })
+                .collect(),
+            forbidden_successions: vec![],
+            requests: vec![
+                Request {
+                    nurse: 0,
+                    day: 3,
+                    shift: 0,
+                    want: true,
+                    penalty: 3.,
+                },
+                Request {
+                    nurse: 1,
+                    day: 0,
+                    shift: 0,
+                    want: true,
+                    penalty: 4.,
+                },
+            ],
+        };
+        let initial = Solution {
+            assignments: vec![
+                vec![Some(0), None, None, None],
+                vec![None, None, None, Some(0)],
+            ],
+        };
+        assert_eq!(check(&p, &initial), Ok(7.));
+        let mut construction = Budget::new(1., 1000, 0).construction();
+        assert_eq!(
+            solve(&p, Some(&initial), &mut construction).unwrap(),
+            Some(initial.clone())
+        );
+        let mut search = Budget::new(1., 1000, 0);
+        let result = solve(&p, Some(&initial), &mut search).unwrap().unwrap();
+        assert_eq!(check(&p, &result), Ok(0.));
     }
 
     #[test]
