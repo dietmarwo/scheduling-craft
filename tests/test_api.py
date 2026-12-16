@@ -119,6 +119,23 @@ def test_default_work_cap():
     assert sc.Limits().max_moves == 1_000_000
 
 
+@pytest.mark.parametrize(
+    ("seconds", "max_moves", "native_seconds"),
+    [(0.47, None, 0.44), (0.01, None, 0.009), (0., None, 0.), (0.47, 100, 0.47)],
+)
+def test_python_time_only_result_reserve(monkeypatch, seconds, max_moves, native_seconds):
+    original = sc._native.run
+
+    def run(model, action, request, allowance, seed, work, token):
+        assert allowance == pytest.approx(native_seconds)
+        assert work == max_moves
+        return original(model, action, request, allowance, seed, work, token)
+
+    monkeypatch.setattr(sc, "perf_counter", lambda: 1.)
+    monkeypatch.setattr(sc._native, "run", run)
+    sc.solve(example("flexible"), limits=sc.Limits(seconds=seconds, max_moves=max_moves))
+
+
 def test_time_only_cli():
     cli = os.environ.get("SCHEDULE_CLI")
     if not cli:
