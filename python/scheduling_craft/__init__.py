@@ -130,11 +130,16 @@ def _search(problem: Problem, action: str, initial: Solution | None, limits: Lim
     start = perf_counter()
     request = _encode(problem, initial)
     token = cancel if cancel is not None else Cancellation()
+    search_seconds = limits.seconds
+    if limits.max_moves is None:
+        # Leave time for the mandatory result audit and Python result handling.
+        # Keep most of a short allowance available for construction.
+        search_seconds -= min(0.030, 0.1 * search_seconds)
 
     def worker(index: int) -> dict:
         seed = (limits.seed + index * 0x9E3779B97F4A7C15) % 2**64
         setup = perf_counter() - start
-        item = json.loads(_native.run(problem.model, action, request, max(0., limits.seconds - setup),
+        item = json.loads(_native.run(problem.model, action, request, max(0., search_seconds - setup),
                                       seed, limits.max_moves, token))
         t = item["stats"]["first_feasible_seconds"]
         if t is not None:

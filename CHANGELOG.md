@@ -18,6 +18,8 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 
 ### Changed
 
+- Reserve up to 30 ms of the Python time-only search allowance for the final
+  audit and result handling.
 - Exclude `docs/images/` from the source distribution.
 
 ### Finite search
