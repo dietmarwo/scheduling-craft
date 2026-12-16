@@ -1,6 +1,9 @@
 use crate::Budget;
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "baggage-search")]
+mod search;
+
 const EPS: f64 = 1e-9;
 const CAP_LIMIT: i64 = 1_000_000_000;
 
@@ -503,6 +506,8 @@ pub fn solve(
             }
         }
     }
+    #[cfg(feature = "baggage-search")]
+    search::improve(p, &mut best, value, budget);
     Ok(best)
 }
 
@@ -543,6 +548,128 @@ mod tests {
         assert_eq!(s.indicators[0].threshold, 0);
         s.indicators.clear();
         assert!(check(&p, &s).is_err());
+    }
+
+    #[cfg(feature = "baggage-search")]
+    #[test]
+    fn bounded_search_improves_checked_incumbent_and_keeps_it_on_timeout() {
+        let p = Problem {
+            periods: 3,
+            carousels: vec![Carousel {
+                stations: 2,
+                parking: 1,
+                belt: 10,
+            }],
+            flights: vec![Flight {
+                earliest: 0,
+                latest: 0,
+                end: 3,
+                containers: 1,
+                arrivals: vec![8],
+                station_bounds: vec![Some([1, 2])],
+            }],
+            storage_capacity: vec![0; 3],
+            depletion_rate: 1,
+            depletion_offset: 0,
+            working_rate: 3,
+            peaks: vec![[0, 2]],
+            target: 0.1,
+            thresholds: vec![0.1, 0.4, 0.5],
+            penalties: vec![5.0, 7.0, 2.0],
+        };
+        let incumbent = Solution {
+            assignments: vec![Assignment {
+                carousel: 0,
+                stations: 1,
+                start: 0,
+                depletion: 0,
+            }],
+            indicators: vec![Indicator {
+                carousel: 0,
+                peak: 0,
+                threshold: 1,
+            }],
+        };
+        let cost = check(&p, &incumbent).unwrap();
+        assert_eq!(cost, 7.0);
+        let mut best = Some(incumbent);
+        search::improve(&p, &mut best, cost, &mut Budget::new(0.0, 100, 41));
+        assert_eq!(check(&p, best.as_ref().unwrap()).unwrap(), cost);
+        search::improve(
+            &p,
+            &mut best,
+            cost,
+            &mut Budget::new(1.0, 100, 41).construction(),
+        );
+        assert_eq!(check(&p, best.as_ref().unwrap()).unwrap(), cost);
+        let mut wide = p.clone();
+        wide.thresholds.extend((1..=129).map(f64::from));
+        wide.penalties.extend([1.0; 129]);
+        let mut budget = Budget::new(1.0, 100, 41);
+        search::improve(&wide, &mut best, cost, &mut budget);
+        assert_eq!(budget.moves(), 0);
+        assert_eq!(check(&wide, best.as_ref().unwrap()).unwrap(), cost);
+        search::improve(&p, &mut best, cost, &mut Budget::new(1.0, 100, 41));
+        let improved = best.unwrap();
+        assert_eq!(improved.indicators[0].threshold, 2);
+        assert_eq!(check(&p, &improved).unwrap(), 2.0);
+    }
+
+    #[cfg(feature = "baggage-search")]
+    #[test]
+    fn search_can_swap_flights_between_full_carousels() {
+        let p = Problem {
+            periods: 3,
+            carousels: [5, 10]
+                .into_iter()
+                .map(|belt| Carousel {
+                    stations: 1,
+                    parking: 1,
+                    belt,
+                })
+                .collect(),
+            flights: [7, 5]
+                .into_iter()
+                .map(|bags| Flight {
+                    earliest: 0,
+                    latest: 0,
+                    end: 3,
+                    containers: 1,
+                    arrivals: vec![bags],
+                    station_bounds: vec![Some([1, 1]); 2],
+                })
+                .collect(),
+            storage_capacity: vec![0; 3],
+            depletion_rate: 1,
+            depletion_offset: 0,
+            working_rate: 3,
+            peaks: vec![[0, 2]],
+            target: 0.4,
+            thresholds: vec![0.4],
+            penalties: vec![2.0],
+        };
+        let incumbent = Solution {
+            assignments: (0..2)
+                .map(|carousel| Assignment {
+                    carousel,
+                    stations: 1,
+                    start: 0,
+                    depletion: 0,
+                })
+                .collect(),
+            indicators: vec![Indicator {
+                carousel: 0,
+                peak: 0,
+                threshold: 0,
+            }],
+        };
+        let cost = check(&p, &incumbent).unwrap();
+        let mut best = Some(incumbent);
+        search::improve(&p, &mut best, cost, &mut Budget::new(1.0, 100, 41));
+        let improved = best.unwrap();
+        assert_eq!(improved.assignments[0].carousel, 1);
+        assert_eq!(improved.assignments[1].carousel, 0);
+        assert_eq!(check(&p, &improved).unwrap(), 0.0);
     }
 
     #[test]
