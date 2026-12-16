@@ -7,6 +7,16 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 
 ## [Unreleased]
 
+### Added
+
+- `benchmarks/s3_controls/campaign*.py`: matched external controls for 36 native
+  models, each with a seeded generator, an OR-Tools, HiGHS or PyJobShop
+  formulation and independent witness verification. The campaign report
+  `benchmarks/s3_controls/increment7-results.md` records 24 pairs per model at 10
+  and 60 seconds against the 0.1.0 wheel: the external control has the better
+  mean at 60 seconds on 23 models, by more than 1% on 12. Library code and
+  defaults are unchanged.
+
 ## [0.1.0] - 2026-12-15
 
 A stronger nonpreemptive flexible job-shop search and an opt-in exact-leaning

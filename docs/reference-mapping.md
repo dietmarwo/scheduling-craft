@@ -47,4 +47,4 @@ Use `dataclasses.asdict(problem)` as the first argument. Always check a returned
 | `duty_mip.solve_lp_ip(data, seconds, initial=start, policy=None)` | LP-IP-craft partition search, optionally with a compiled JSON heuristic |
 | `dispatch.solve(data, seconds, initial=start)` | Fix the commitment and reoptimize dispatch. Omitting the start enables commitment decisions on smaller instances. |
 
-A solver can find different witnesses on different machines when wall time binds. Compare objectives and verification results before timing. Seeded work-limited replay tests compare decisions in Python and the native executable.
+Matched controls for 36 further models, with generators, external formulations and results at 10 and 60 seconds, are in [benchmarks/s3_controls](../benchmarks/s3_controls/increment7-results.md). A solver can find different witnesses on different machines when wall time binds. Compare objectives and verification results before timing. Seeded work-limited replay tests compare decisions in Python and the native executable.
