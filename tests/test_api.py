@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OPTIONAL = {"gas_power","expansion_tree","grid_investment","cluster_investment"}
 MODELS = tuple(path.stem for path in sorted((ROOT/"examples").glob("*.py")) if path.stem not in OPTIONAL)
 LIMITS = sc.Limits(seconds=2, seed=54, max_moves=10000)
+TIME_LIMIT_EXAMPLES = {"flow_shop", "job_shop", "lot_sizing", "nurse_scheduling"}
 
 
 def example(name):
@@ -51,6 +52,16 @@ def test_all_apis(name):
         assert kept.stop_reason in ("cancelled", "time_limit", "work_limit")
     with pytest.raises(ValueError):
         sc.solve(p, initial={"invalid": 1}, cancel=token)
+
+
+@pytest.mark.parametrize("name", MODELS)
+def test_time_only_stop_reason(name):
+    p = example(name)
+    result = sc.solve(p, limits=sc.Limits(seconds=2, max_moves=None, seed=LIMITS.seed))
+    expected = "time_limit" if name in TIME_LIMIT_EXAMPLES else "completed"
+    assert result.stop_reason == expected
+    assert result.status == "feasible"
+    assert sc.check(p, result.solution) == sc.Audit(True, result.objective)
 
 
 @pytest.mark.parametrize("name", MODELS)
@@ -96,10 +107,34 @@ def test_guide():
 
 
 @pytest.mark.parametrize("options", [dict(seconds=-1),dict(seconds=float("nan")),
-    dict(seconds=float("inf")),dict(max_moves=-1),dict(seed=2**64),dict(workers=3)])
+    dict(seconds=float("inf")),dict(seconds=float("inf"), max_moves=None),
+    dict(max_moves=-1),dict(max_moves=2**64),dict(max_moves=True),dict(seed=2**64),
+    dict(workers=3)])
 def test_limits(options):
     with pytest.raises(ValueError):
         sc.Limits(**options)
+
+
+def test_default_work_cap():
+    assert sc.Limits().max_moves == 1_000_000
+
+
+def test_time_only_cli():
+    cli = os.environ.get("SCHEDULE_CLI")
+    if not cli:
+        pytest.skip("set SCHEDULE_CLI for parity test")
+    p = example("load_balance")
+    start = sc.construct(p)
+    raw = json.dumps({"problem": asdict(p), "solution": start.solution})
+    result = json.loads(subprocess.check_output(
+        [cli, p.model, "improve", "0", "41", "none"], text=True, input=raw))
+    assert result["stop_reason"] == "time_limit"
+    assert result["solution"] == start.solution
+    invalid = subprocess.run(
+        [cli, p.model, "improve", "inf", "41", "none"], text=True, input=raw,
+        capture_output=True, check=False)
+    assert invalid.returncode == 2
+    assert "seconds must be finite" in invalid.stderr
 
 
 def test_synthetic():

@@ -35,8 +35,8 @@ For nonpreemptive instances the search stops at a valid lower bound, at the
 time limit or at the work limit. The default `max_moves` of one million often
 comes first: on generated shops with 12 jobs of five operations on five
 machines it ended the search after one to four seconds, whatever the time
-limit, with `stop_reason == "work_limit"`. Raise the work cap with the time,
-for example `sc.Limits(seconds=9.0, max_moves=20_000_000)`.
+limit, with `stop_reason == "work_limit"`. Use
+`sc.Limits(seconds=9.0, max_moves=None)` for a time-only budget.
 
 ## Measured results
 

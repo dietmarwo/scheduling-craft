@@ -100,14 +100,14 @@ The two final loads are 15 and 15. For a single budget, call `solve(p, limits=..
 ## Search limits and status
 
 - `feasible` means the returned witness passed the full model checker. `no_incumbent` means the search has no witness. Neither status proves optimality or infeasibility. A finite neighborhood may finish before its time limit.
-- `Limits` defaults to one second, one million model-specific work units, seed 41 and one worker. A work unit can mean a search node, a trial move, a batch of columns or a construction attempt. Use fixed work and generous time for reproducibility. The work cap can end a search well before its time limit; `stop_reason` is then `work_limit`. For long budgets raise `max_moves` as well, for example for [flexible shops](docs/flexible.md#longer-time-limits).
+- `Limits` defaults to one second, one million model-specific work units, seed 41 and one worker. A work unit can mean a search node, a trial move, a batch of columns or a construction attempt. The work cap can end a search early with `stop_reason == "work_limit"`. Pass `Limits(seconds=5, max_moves=None)` to remove the work cap. This requires finite, nonnegative seconds. The search can still finish early with `stop_reason == "completed"`.
 - The optional second worker runs an independent seed with the same work cap and shared time allowance. Python returns the better checked answer. Moves are summed. First feasibility is the earliest reported time, while seed, improvements and stop reason describe the selected worker. Deterministic methods can repeat work.
 - Pass a `sc.Cancellation()` object as `cancel=` and call its `cancel()` from another thread. Rust releases the GIL during search. Stopping is cooperative. Large validation, sorting, serialization and external backend calls can run past the requested time. Use a separate process and a safety margin for a hard deadline.
 - Counters use the native monotonic clock. Integer costs cross the common API as double precision, so keep exact comparisons below 2^53. A witness carries decisions only. An external application should always verify exported IDs, units and cost.
 
 ## Replaying a decision sequence
 
-`result.stats.trace_hash` is a 64-bit diagnostic hash of the selected worker’s ordered events. It includes the seed, work counters and the IEEE-754 bits of the first and improved objectives. Use it only for comparing work-limited runs with identical inputs and builds. `trace_count` counts all events and `trace_preview` retains the first 32 as four integers each. The fields are work counter, event kind and two payload values.
+`result.stats.trace_hash` is a 64-bit diagnostic hash of the selected worker’s ordered events. It includes the seed, work counters and the IEEE-754 bits of the first and improved objectives. For reproducible traces, use fixed work with generous time and identical inputs, seeds and builds. Time-only runs can reach different events before the deadline, so their trace hashes have no reproducibility guarantee. `trace_count` counts all events and `trace_preview` retains the first 32 as four integers each. The fields are work counter, event kind and two payload values.
 
 Kind 0 carries objective bits and the number of improvements. Load balancing adds LPT placements (1), rejected and accepted pairs (2 and 3), small enumeration assignments (4), and three-machine repair placements (5). Pairs record two machine indices. Placements record job and machine indices. Other solvers currently emit incumbent events only. Timings are excluded. Always compare the checked witness as well.
 
@@ -129,7 +129,7 @@ target/release/schedule-cli --models
 echo '{"problem":{"processing_times":[8,7,6,5,4],"machines":2}}' | target/release/schedule-cli load_balance solve 1 41 20000
 ```
 
-The CLI reads one JSON object with `problem` and optional `solution` on standard input. Actions are `validate`, `construct`, `solve`, `check` and `improve`. The last two require a solution. Errors go to standard error and exit with code 2.
+The CLI reads one JSON object with `problem` and optional `solution` on standard input. Actions are `validate`, `construct`, `solve`, `check` and `improve`. The last two require a solution. Use `none` in the final argument position for a time-only budget. Errors go to standard error and exit with code 2.
 
 ## Optional comparisons and development
 
