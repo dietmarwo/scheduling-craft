@@ -48,7 +48,7 @@ The first upload creates the project on PyPI and turns the pending publisher int
 
 4. **Tag.** On GitHub → Releases → Draft a new release → "Choose a tag" → type `v0.1.0a4` → "Create new tag on publish", target `main`. Paste the changelog section as the description, tick "Set as a pre-release" for an alpha, beta or release candidate, and publish. Creating the tag starts the workflow. From a computer, `git tag -a v0.1.0a4 -m "scheduling-craft 0.1.0a4" && git push origin v0.1.0a4` does the same.
 
-5. **Watch the run.** Actions → python-release → the run for the tag. If the environment requires a reviewer, approve the `publish` job. The macOS jobs `macos-x86_64` and `macos-arm64` each build and test one wheel. GitHub often has no macOS runner free and then cancels the job. A cancelled macOS job does not block the upload; its wheel is simply left out. Re-run the cancelled job later ("Re-run failed jobs"): that also re-runs `check` and `publish`, and the upload skips the files already on PyPI, so only the missing wheel is added. A failed macOS job blocks the upload.
+5. **Watch the run.** Actions → python-release → the run for the tag. If the environment requires a reviewer, approve the `publish` and `publish-macos` jobs. The macOS jobs `macos-x86_64` and `macos-arm64` each build and test one wheel. GitHub often has no macOS runner free. Until the end of the FrontierOR competition (February 2027) no macOS job gates the release: `publish` uploads the Linux and Windows wheels and the source distribution as soon as they pass, and `publish-macos` later adds each macOS wheel whose job succeeded. A failed or cancelled macOS job only leaves its wheel out. Re-run it later ("Re-run failed jobs"): that also re-runs `publish-macos`, and the upload skips the files already on PyPI, so only the missing wheel is added. After the competition, decide whether a failed macOS job should block the upload again.
 
 6. **Verify the upload** in a fresh environment outside the checkout:
 
@@ -62,4 +62,4 @@ The first upload creates the project on PyPI and turns the pending publisher int
 
 ## Platforms
 
-Wheels: Linux x86-64 and aarch64 (manylinux2014), macOS x86-64 and arm64, Windows x64, each tested on CPython 3.10 and 3.14. A macOS wheel whose job got no runner is added later; see step 5. Anything else installs from the source distribution, which needs Rust.
+Wheels: Linux x86-64 and aarch64 (manylinux2014), macOS x86-64 and arm64, Windows x64, each tested on CPython 3.10 and 3.14. A macOS wheel whose job failed or got no runner is added later; see step 5. Anything else installs from the source distribution, which needs Rust.

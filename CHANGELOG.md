@@ -7,6 +7,12 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 
 ## [Unreleased]
 
+### Changed
+
+- Releases: macOS jobs no longer gate the PyPI upload during the FrontierOR
+  competition. Linux and Windows wheels and the source distribution are
+  published as soon as they pass; macOS wheels follow when their jobs succeed.
+
 ### Added
 
 - `benchmarks/s3_controls/campaign*.py`: matched external controls for 36 native
