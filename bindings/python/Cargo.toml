@@ -11,3 +11,6 @@ doctest=false
 [dependencies]
 scheduling-craft={path="../.."}
 pyo3={version="0.30.1", features=["abi3-py310", "extension-module"]}
+
+[features]
+appointment-search = ["scheduling-craft/appointment-search"]

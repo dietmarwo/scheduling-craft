@@ -2,6 +2,9 @@
 use crate::Budget;
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "appointment-search")]
+mod separable;
+
 const ABS_TOL: f64 = 1e-5;
 const REL_TOL: f64 = 1e-7;
 
@@ -183,6 +186,14 @@ pub fn solve(
     start: Option<&Solution>,
     budget: &mut Budget,
 ) -> Result<Option<Solution>, String> {
+    #[cfg(feature = "appointment-search")]
+    if !budget.construct_only() && !budget.stopped() {
+        if let Some((solution, objective)) = separable::solve(p, start, budget) {
+            if start.is_none_or(|s| check(p, s).is_ok_and(|value| objective < value)) {
+                return Ok(Some(solution));
+            }
+        }
+    }
     if let Some(solution) = start {
         return Ok(Some(solution.clone()));
     }
