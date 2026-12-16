@@ -152,7 +152,7 @@ Enumerate feasible complete rows when there are at most 24 nurses, 64 day-shift 
 
 ### Personal rostering · `personal-search`
 
-For penalized demand, combine daily shift and skill choices using lower bounds on remaining row penalties. The joint search is limited to 10 nurses, 16 days, 60,000 total shift rows and 30,000 combinations on any day. Larger rosters can still repair shortages or preferences through exchanges between nurses. A final full check protects the previous solution. Minimum and exact coverage use the existing search.
+For penalized demand, combine daily shift and skill choices using lower bounds on remaining row penalties. The joint search is limited to 10 nurses, 16 days, 60,000 total shift rows and 30,000 combinations on any day. Larger rosters can still repair shortages or preferences through exchanges between nurses. A final full check protects the previous solution. Minimum and exact coverage use the existing search. When the first repair stalls, try seeded block rotations between two or three nurses and edits focused on unmet preferences. The walk may cross a plateau, but only a complete checked improvement replaces the incumbent. Excessive preference lists skip this stage.
 
 ## Optional comparisons and development
 

@@ -9,6 +9,7 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 
 ### Added
 
+- Use seeded two- and three-nurse exchanges to repair penalized personal rosters.
 - Personal rostering has an opt-in native search under the Cargo feature `personal-search`.
 - Shift rostering has an opt-in native search under the Cargo feature `shift-search`.
 - Robust appointment scheduling has an opt-in native search under the Cargo feature `appointment-search`.
