@@ -162,6 +162,10 @@ Build alternative completions and select one per duty. Duties may cover the same
 
 For small instances, enumerate setup sequences and solve for production quantities across machines and periods using a bounded two-phase simplex method. The model accounts for setup carryover, minimum lots and cumulative demand. Enumeration visits at most 4,096 nodes. Larger models can still reoptimize selected fixed sequences within the tableau limits. A search move may include a bounded linear solve. All quantities must pass the schedule checker.
 
+### Baggage handling · `baggage-search`
+
+Enumerate feasible flight assignments, discard dominated load profiles and branch on the flight with the fewest remaining options. The peak-cost bound handles nonmonotone penalties. Limits on flight count, profile storage and search domains protect the existing incumbent on wide instances.
+
 ## Optional comparisons and development
 
 Install `.[cp]` for the OR-Tools job shop comparison and the [flexible-shop CP-SAT control](docs/flexible_cp.md) (`scheduling_craft.flexible_cp`), or `.[mip]` for HiGHS duty selection and SciPy dispatch. The [single-machine tardiness beam](docs/compact_tardiness.md#experimental-single-machine-search) (`scheduling_craft.tardiness_beam`) is native and needs no extra. The LP-IP-craft comparison needs a separate build exposing its partition API. These controls are explicit calls. [Method notes and boundaries](docs/reference-mapping.md) describe what each control tests.
