@@ -2,6 +2,9 @@
 use crate::Budget;
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "appointment-search")]
+mod separable;
+
 const ABS_TOL: f64 = 1e-5;
 const REL_TOL: f64 = 1e-7;
 
@@ -183,9 +186,30 @@ pub fn solve(
     start: Option<&Solution>,
     budget: &mut Budget,
 ) -> Result<Option<Solution>, String> {
+    #[cfg(feature = "appointment-search")]
+    if !budget.construct_only() && !budget.stopped() {
+        if let Some((solution, objective)) = separable::solve(p, start, budget) {
+            // Keep the start or the default construction when it scores at
+            // least as well; the checker's absolute tolerance can make badly
+            // scaled rows slack for that witness. A construction error keeps
+            // the checked separable witness.
+            let incumbent = match start {
+                Some(s) => Some(s.clone()),
+                None => construct(p, budget).ok().flatten(),
+            };
+            return Ok(Some(match incumbent {
+                Some(s) if check(p, &s).is_ok_and(|value| value <= objective) => s,
+                _ => solution,
+            }));
+        }
+    }
     if let Some(solution) = start {
         return Ok(Some(solution.clone()));
     }
+    construct(p, budget)
+}
+
+fn construct(p: &Problem, budget: &mut Budget) -> Result<Option<Solution>, String> {
     if !budget.tick() {
         return Ok(None);
     }

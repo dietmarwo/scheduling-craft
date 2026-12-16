@@ -20,3 +20,8 @@ serde_json = {version = "1", features = ["float_roundtrip"]}
 
 [profile.release]
 overflow-checks = true
+
+[features]
+appointment-search = []
+shift-search = []
+personal-search = []

@@ -131,6 +131,29 @@ echo '{"problem":{"processing_times":[8,7,6,5,4],"machines":2}}' | target/releas
 
 The CLI reads one JSON object with `problem` and optional `solution` on standard input. Actions are `validate`, `construct`, `solve`, `check` and `improve`. The last two require a solution. Use `none` in the final argument position for a time-only budget. Errors go to standard error and exit with code 2.
 
+## Optional native scheduling searches
+
+Each feature enables additional search in a source build. Default builds and `construct` retain their previous behaviour. Choose a comma-separated feature list and use the same list for the Python wheel and CLI. For example, in a Python environment with maturin installed, run
+
+```sh
+cargo build --release --locked --bin schedule-cli --features appointment-search
+maturin develop --release --locked --features appointment-search
+```
+
+These searches use the shared cooperative limits and return checked feasible witnesses. They expose no optimality certificate. Record the build features when comparing traces.
+
+### Robust appointment scheduling · `appointment-search`
+
+For convex patient costs encoded by assignment-gated affine lower bounds, optimize the order and times when the profiles are position independent. For position-dependent profiles, keep the incumbent or initial order and pool adjacent blocks of appointment times until their minimizers are nondecreasing. The specialized path requires redundant inactive rows, nonnegative recourse weights and no coupling across patients. Other models retain the existing constructor or warm start.
+
+### Shift rostering · `shift-search`
+
+Enumerate feasible complete rows when there are at most 24 nurses, 64 day-shift cells and 65,536 total candidate rows before filtering. Use staffing bounds, projected prices and memoization to coordinate row choices. A second search reassigns pairs of nurses over short windows and separated days, including on longer horizons. It checks complete rows before accepting an improvement.
+
+### Personal rostering · `personal-search`
+
+For penalized demand, combine daily shift and skill choices using lower bounds on remaining row penalties. The joint search is limited to 10 nurses, 16 days, 60,000 total shift rows and 30,000 combinations on any day. Larger rosters can still repair shortages or preferences through exchanges between nurses. A final full check protects the previous solution. Minimum and exact coverage use the existing search.
+
 ## Optional comparisons and development
 
 Install `.[cp]` for the OR-Tools job shop comparison and the [flexible-shop CP-SAT control](docs/flexible_cp.md) (`scheduling_craft.flexible_cp`), or `.[mip]` for HiGHS duty selection and SciPy dispatch. The [single-machine tardiness beam](docs/compact_tardiness.md#experimental-single-machine-search) (`scheduling_craft.tardiness_beam`) is native and needs no extra. The LP-IP-craft comparison needs a separate build exposing its partition API. These controls are explicit calls. [Method notes and boundaries](docs/reference-mapping.md) describe what each control tests.

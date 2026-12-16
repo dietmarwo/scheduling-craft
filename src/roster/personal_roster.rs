@@ -1,3 +1,8 @@
+#[cfg(feature = "personal-search")]
+mod coordinated;
+#[cfg(feature = "personal-search")]
+mod repair;
+
 use crate::Budget;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -418,10 +423,10 @@ pub fn check(p: &Problem, s: &Solution) -> Result<f64, String> {
         let missing = expected.saturating_sub(*actual);
         match p.coverage {
             Coverage::Exact if actual != expected => {
-                return Err("staffing must equal demand".into())
+                return Err("staffing must equal demand".into());
             }
             Coverage::Minimum if missing > 0 => {
-                return Err("staffing is below the required minimum".into())
+                return Err("staffing is below the required minimum".into());
             }
             _ => cost += p.demand_penalty * missing as f64,
         }
@@ -797,6 +802,13 @@ pub fn solve(
             break;
         }
     }
+    #[cfg(feature = "personal-search")]
+    if !budget.construct_only() {
+        coordinated::improve(p, &mut best, budget);
+        if let Some(solution) = &mut best {
+            repair::improve(p, solution, budget);
+        }
+    }
     Ok(best)
 }
 
@@ -946,6 +958,68 @@ mod tests {
             }
             assert_eq!(check(&p, &solution).ok(), reference(&solution.shifts[0]));
         }
+    }
+
+    #[cfg(feature = "personal-search")]
+    #[test]
+    fn coordinated_search_reassigns_skills_and_preserves_hard_patterns() {
+        let mut p = problem(2);
+        p.rules.clear();
+        p.nurses[0].preferences.clear();
+        p.nurses.push(Nurse {
+            skills: vec![0, 1],
+            preferences: vec![],
+            rules: p.nurses[0].rules.clone(),
+        });
+        p.skill_mismatch_penalty = None;
+        p.demand[0] = vec![vec![1, 0], vec![0, 1]];
+        p.demand[1] = vec![vec![1, 0], vec![0, 0]];
+        let mut best = Some(Solution {
+            shifts: vec![vec![Some(0), None], vec![Some(1), None]],
+            skills: vec![vec![Some(0), None], vec![Some(1), None]],
+        });
+        assert_eq!(check(&p, best.as_ref().unwrap()), Ok(23.));
+        let old = best.clone();
+        coordinated::improve(&p, &mut best, &mut Budget::new(1., 1, 0));
+        assert_eq!(best, old);
+        coordinated::improve(&p, &mut best, &mut Budget::new(1., 100_000, 0));
+        assert_eq!(check(&p, best.as_ref().unwrap()), Ok(0.));
+    }
+
+    #[cfg(feature = "personal-search")]
+    #[test]
+    fn local_repair_transfers_work_to_open_a_covered_run() {
+        let mut p = problem(2);
+        p.rules = vec![Rule::ShiftRun {
+            shifts: vec![Some(0), Some(1)],
+            minimum: None,
+            maximum: Some(Bound {
+                value: 1,
+                penalty: None,
+            }),
+            short_per_unit: false,
+        }];
+        p.nurses[0].preferences.clear();
+        p.nurses.push(Nurse {
+            skills: vec![0],
+            preferences: vec![Preference {
+                day: 1,
+                shifts: vec![None],
+                want: true,
+                penalty: None,
+            }],
+            rules: vec![],
+        });
+        p.skill_mismatch_penalty = None;
+        p.demand = vec![vec![vec![1, 0], vec![0, 0]]; 2];
+        let mut solution = Solution {
+            shifts: vec![vec![Some(0), None], vec![None, None]],
+            skills: vec![vec![Some(0), None], vec![None, None]],
+        };
+        assert_eq!(check(&p, &solution), Ok(23.));
+        repair::improve(&p, &mut solution, &mut Budget::new(1., 100_000, 0));
+        assert_eq!(check(&p, &solution), Ok(0.));
+        assert_eq!(solution.shifts, [vec![None, Some(0)], vec![Some(0), None]]);
     }
 
     #[test]
