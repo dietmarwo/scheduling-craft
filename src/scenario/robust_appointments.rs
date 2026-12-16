@@ -189,14 +189,27 @@ pub fn solve(
     #[cfg(feature = "appointment-search")]
     if !budget.construct_only() && !budget.stopped() {
         if let Some((solution, objective)) = separable::solve(p, start, budget) {
-            if start.is_none_or(|s| check(p, s).is_ok_and(|value| objective < value)) {
-                return Ok(Some(solution));
-            }
+            // Keep the start or the default construction when it scores at
+            // least as well; the checker's absolute tolerance can make badly
+            // scaled rows slack for that witness. A construction error keeps
+            // the checked separable witness.
+            let incumbent = match start {
+                Some(s) => Some(s.clone()),
+                None => construct(p, budget).ok().flatten(),
+            };
+            return Ok(Some(match incumbent {
+                Some(s) if check(p, &s).is_ok_and(|value| value <= objective) => s,
+                _ => solution,
+            }));
         }
     }
     if let Some(solution) = start {
         return Ok(Some(solution.clone()));
     }
+    construct(p, budget)
+}
+
+fn construct(p: &Problem, budget: &mut Budget) -> Result<Option<Solution>, String> {
     if !budget.tick() {
         return Ok(None);
     }

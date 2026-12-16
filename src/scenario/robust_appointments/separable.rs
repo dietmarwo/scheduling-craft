@@ -492,6 +492,23 @@ mod tests {
     }
 
     #[test]
+    fn keeps_construction_when_tolerance_makes_scaled_rows_slack() {
+        let mut p = deviation_problem();
+        for value in p
+            .coefficients
+            .iter_mut()
+            .chain(p.row_lower.iter_mut().flatten())
+        {
+            *value *= 1e-8;
+        }
+        let (_, searched) = solve(&p, None, &mut Budget::new(3.0, 100, 41)).unwrap();
+        assert!(searched > 2.0);
+        let mut budget = Budget::new(3.0, 100, 41);
+        let s = super::super::solve(&p, None, &mut budget).unwrap().unwrap();
+        assert_eq!(check(&p, &s), Ok(2.0));
+    }
+
+    #[test]
     fn falls_back_when_a_row_has_an_upper_bound() {
         let mut p = deviation_problem();
         p.row_upper[2] = Some(100.0);
