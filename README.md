@@ -148,7 +148,7 @@ For convex patient costs encoded by assignment-gated affine lower bounds, optimi
 
 ### Shift rostering · `shift-search`
 
-Enumerate feasible complete rows when there are at most 24 nurses, 64 day-shift cells and 65,536 total candidate rows before filtering. Use staffing bounds, projected prices and memoization to coordinate row choices. A second search reassigns pairs of nurses over short windows and separated days, including on longer horizons. It checks complete rows before accepting an improvement.
+Enumerate feasible complete rows when there are at most 24 nurses, 64 day-shift cells and 65,536 total candidate rows before filtering. Use staffing bounds, projected prices and memoization to coordinate row choices. A second search reassigns pairs of nurses over short windows and separated days, including on longer horizons. It checks complete rows before accepting an improvement. The search can also exchange short blocks without changing daily coverage or preference cost. It checks both affected rows before retrying window repair. Only a checked improvement replaces the incumbent.
 
 ### Personal rostering · `personal-search`
 

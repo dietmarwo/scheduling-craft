@@ -39,6 +39,84 @@ pub(super) fn improve(
     solution: &mut Solution,
     budget: &mut Budget,
 ) -> Result<(), String> {
+    sweep(p, requests, solution, budget)?;
+    let mut state = (budget.seed() ^ 0x9e3779b97f4a7c15).max(1);
+    // A neutral transfer may make another nurse eligible for a later repair.
+    // Explore equal-cost schedules on a copy and publish only checked improvements.
+    let mut candidate = solution.clone();
+    let mut best = check(p, solution)?;
+    for _ in 0..12 {
+        if best == 0. || requests.len() < 3 || budget.stopped() {
+            break;
+        }
+        drift(p, requests, &mut candidate, &mut state, budget);
+        sweep(p, requests, &mut candidate, budget)?;
+        let value = check(p, &candidate)?;
+        if value < best {
+            best = value;
+            *solution = candidate.clone();
+        } else if value > best {
+            candidate = solution.clone();
+        }
+    }
+    Ok(())
+}
+
+// Exchanging the same days preserves each day's staffing.
+fn drift(
+    p: &Problem,
+    requests: &[Vec<Vec<f64>>],
+    solution: &mut Solution,
+    state: &mut u64,
+    budget: &mut Budget,
+) {
+    let days = p.coverage.len();
+    let nurses = requests.len();
+    let off = p.shift_minutes.len();
+    let mut index = |n: usize| {
+        *state ^= *state >> 12;
+        *state ^= *state << 25;
+        *state ^= *state >> 27;
+        (state.wrapping_mul(0x2545f4914f6cdd1d) >> 32) as usize % n
+    };
+    for _ in 0..days * nurses.min(32) {
+        if !budget.tick() {
+            return;
+        }
+        let i = index(nurses);
+        let j = index(nurses);
+        if i == j {
+            continue;
+        }
+        let len = 1 + index(days.min(3));
+        let start = index(days + 1 - len);
+        let span = start..start + len;
+        let (i, j) = (i.min(j), i.max(j));
+        let (left, right) = solution.assignments.split_at_mut(j);
+        let (a, b) = (&mut left[i], &mut right[0]);
+        let mut delta = 0.;
+        let mut different = false;
+        for d in span.clone() {
+            let x = a[d].unwrap_or(off);
+            let y = b[d].unwrap_or(off);
+            different |= x != y;
+            delta += requests[i][d][y] - requests[i][d][x] + requests[j][d][x] - requests[j][d][y];
+        }
+        if different && delta == 0. {
+            a[span.clone()].swap_with_slice(&mut b[span.clone()]);
+            if !feasible_row(p, i, a) || !feasible_row(p, j, b) {
+                a[span.clone()].swap_with_slice(&mut b[span]);
+            }
+        }
+    }
+}
+
+fn sweep(
+    p: &Problem,
+    requests: &[Vec<Vec<f64>>],
+    solution: &mut Solution,
+    budget: &mut Budget,
+) -> Result<(), String> {
     let days = p.coverage.len();
     let off = p.shift_minutes.len();
     let width = (1..=days.min(MAX_WINDOW))
@@ -232,5 +310,67 @@ mod tests {
             solution.assignments,
             vec![vec![None, Some(0), None], vec![None, None, Some(0)]]
         );
+    }
+
+    #[test]
+    fn neutral_transfer_unlocks_request_repair() {
+        let nurse = Nurse {
+            max_shifts: vec![1],
+            min_minutes: 1,
+            max_minutes: 1,
+            min_work_run: 1,
+            max_work_run: 1,
+            min_rest_run: 1,
+            max_weekends: 0,
+            unavailable: vec![],
+        };
+        let mut p = Problem {
+            shift_minutes: vec![1],
+            nurses: vec![nurse.clone(), nurse.clone(), nurse],
+            coverage: vec![
+                vec![Coverage {
+                    preferred: 1,
+                    under: 5.,
+                    over: 5.
+                }];
+                3
+            ],
+            forbidden_successions: vec![],
+            requests: vec![super::super::Request {
+                nurse: 0,
+                day: 0,
+                shift: 0,
+                want: true,
+                penalty: 2.,
+            }],
+        };
+        p.nurses[0].unavailable = vec![2];
+        p.nurses[2].unavailable = vec![1];
+        let mut solution = Solution {
+            assignments: vec![
+                vec![None, Some(0), None],
+                vec![None, None, Some(0)],
+                vec![Some(0), None, None],
+            ],
+        };
+        let mut requests = vec![vec![vec![0.; 2]; 3]; 3];
+        requests[0][0][1] = 2.;
+        sweep(&p, &requests, &mut solution, &mut Budget::new(1., 1000, 0)).unwrap();
+        assert_eq!(check(&p, &solution), Ok(2.));
+
+        let mut repeated = solution.clone();
+        let mut cap = Budget::new(1., 1, 0);
+        improve(&p, &requests, &mut solution, &mut cap).unwrap();
+        assert_eq!(cap.moves(), 1);
+        assert_eq!(solution, repeated);
+
+        let mut budget = Budget::new(1., 1000, 0);
+        let mut replay = Budget::new(1., 1000, 0);
+        improve(&p, &requests, &mut solution, &mut budget).unwrap();
+        improve(&p, &requests, &mut repeated, &mut replay).unwrap();
+        assert_eq!(check(&p, &solution), Ok(0.));
+        assert_eq!(solution, repeated);
+        assert_eq!(budget.moves(), replay.moves());
+        assert_eq!(budget.trace_hash(), replay.trace_hash());
     }
 }
