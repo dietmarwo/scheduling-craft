@@ -9,6 +9,7 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 
 ### Added
 
+- Personal rostering has an opt-in native search under the Cargo feature `personal-search`.
 - Shift rostering has an opt-in native search under the Cargo feature `shift-search`.
 - Robust appointment scheduling has an opt-in native search under the Cargo feature `appointment-search`.
 - For a time-only search, pass `Limits(max_moves=None)` with finite,

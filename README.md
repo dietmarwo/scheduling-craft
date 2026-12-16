@@ -150,6 +150,10 @@ For convex patient costs encoded by assignment-gated affine lower bounds, optimi
 
 Enumerate feasible complete rows when there are at most 24 nurses, 64 day-shift cells and 65,536 total candidate rows before filtering. Use staffing bounds, projected prices and memoization to coordinate row choices. A second search reassigns pairs of nurses over short windows and separated days, including on longer horizons. It checks complete rows before accepting an improvement.
 
+### Personal rostering · `personal-search`
+
+For penalized demand, combine daily shift and skill choices using lower bounds on remaining row penalties. The joint search is limited to 10 nurses, 16 days, 60,000 total shift rows and 30,000 combinations on any day. Larger rosters can still repair shortages or preferences through exchanges between nurses. A final full check protects the previous solution. Minimum and exact coverage use the existing search.
+
 ## Optional comparisons and development
 
 Install `.[cp]` for the OR-Tools job shop comparison and the [flexible-shop CP-SAT control](docs/flexible_cp.md) (`scheduling_craft.flexible_cp`), or `.[mip]` for HiGHS duty selection and SciPy dispatch. The [single-machine tardiness beam](docs/compact_tardiness.md#experimental-single-machine-search) (`scheduling_craft.tardiness_beam`) is native and needs no extra. The LP-IP-craft comparison needs a separate build exposing its partition API. These controls are explicit calls. [Method notes and boundaries](docs/reference-mapping.md) describe what each control tests.
