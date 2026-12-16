@@ -20,6 +20,15 @@ print(before.objective, after.objective, result.stop_reason)
 
 When due dates matter, switch to [weighted tardiness](weighted_tardiness.md). A job of weight 3 ending two periods late costs 6. The hard horizon still applies to every job. A valid user schedule includes start times for each machine. A missing incumbent means that bounded search found no checked solution. Use an outer watchdog around input parsing, solve and output for a strict wall limit.
 
+## Choose a time or work budget
+
+Use `sc.Limits(seconds=5, max_moves=None)` to let search run without a work
+cap. Seconds must be finite and nonnegative. A search can end before the
+deadline when its own stopping criteria are met. Check `result.stop_reason`
+for `"time_limit"` or `"completed"`. The number of search steps reached by
+the deadline can vary across time-only runs. Use an integer work cap and
+generous time when you need reproducible trace hashes.
+
 ## Choose the right shop constraint
 
 Consider a job finishing on machine A at time 3 and starting on B at 5. The two-period wait violates [no-wait](no_wait.md). A gap on A before the next job is allowed there. On a [no-idle machine](flow_shop.md), the next job must start on A at 3, while the job finishing at 3 may queue at B. The relevant adjacency is between successive operations of the same job for no-wait and successive jobs on the same machine for no-idle.

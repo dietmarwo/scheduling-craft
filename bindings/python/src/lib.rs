@@ -20,7 +20,7 @@ impl Token {
         self.0.cancelled()
     }
 }
-#[pyfunction]
+#[pyfunction(signature = (model, action, request, seconds, seed, max_moves, token))]
 #[allow(clippy::too_many_arguments)] // Flat, positional native API for the Python facade.
 fn run(
     py: Python<'_>,
@@ -29,25 +29,26 @@ fn run(
     request: &str,
     seconds: f64,
     seed: u64,
-    max_moves: u64,
+    max_moves: Option<u64>,
     token: &Token,
 ) -> PyResult<String> {
     if !seconds.is_finite() || seconds < 0. {
         return Err(PyValueError::new_err("invalid seconds"));
     }
-    let budget = Budget::new(seconds, max_moves, seed).with_cancellation(token.0.clone());
+    let budget = Budget::new(seconds, max_moves.unwrap_or(u64::MAX), seed)
+        .with_cancellation(token.0.clone());
     py.detach(move || std::panic::catch_unwind(|| run_json(model, action, request, budget)))
         .map_err(|_| PyRuntimeError::new_err("native solver panicked, no solution returned"))?
         .map_err(PyValueError::new_err)
 }
-#[pyfunction]
+#[pyfunction(signature = (request, bound, seconds, seed, max_moves, token))]
 fn run_tardiness_beam(
     py: Python<'_>,
     request: &str,
     bound: &str,
     seconds: f64,
     seed: u64,
-    max_moves: u64,
+    max_moves: Option<u64>,
     token: &Token,
 ) -> PyResult<String> {
     if !seconds.is_finite() || seconds < 0. {
@@ -58,7 +59,8 @@ fn run_tardiness_beam(
         "earliest" => BeamBound::EarliestCompletion,
         _ => return Err(PyValueError::new_err("unknown tardiness beam bound")),
     };
-    let budget = Budget::new(seconds, max_moves, seed).with_cancellation(token.0.clone());
+    let budget = Budget::new(seconds, max_moves.unwrap_or(u64::MAX), seed)
+        .with_cancellation(token.0.clone());
     py.detach(move || {
         std::panic::catch_unwind(|| run_one_machine_beam_json(request, bound, budget))
     })
