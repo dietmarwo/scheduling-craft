@@ -5,6 +5,23 @@ All notable changes to scheduling-craft are listed here. The format follows
 versions of the Python package; the Rust crate carries the matching SemVer
 version (`0.1.0a4` = `0.1.0-alpha.4`).
 
+## [Unreleased]
+
+- Add a bounded setup and joint quantity repair when ordinary lot sizing
+  construction has no witness. Preserve checked starts and the narrow
+  stagnation rule. See the optional independent start example in
+  `benchmarks/s3_controls/lot_warm_start.py`.
+- Reopen small cyclic berth groups around tight crane slots and shared
+  yard blocks. Vary early quay order and sailing choices on cold starts.
+- Reassign scarce crew coverage at stagnation while preserving the incumbent.
+- The quay start portfolio and the cyclic berth joint repair run only when
+  their work fits in a small share of the remaining moves and time, and are
+  capped at that share. At small and short budgets both models then give
+  the 0.2.0 results; the gains at larger budgets stay.
+
+These feature-enabled searches can change fixed-work answers and traces.
+A completed heuristic search does not establish optimality or infeasibility.
+
 ## [0.2.0] - 2026-12-17
 
 The Python wheels now contain the twelve native searches that 0.1.1 offered

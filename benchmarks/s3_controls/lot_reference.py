@@ -239,6 +239,16 @@ def solve_reference(problem, time_limit=60, planted=None):
     consumes that item's visit allowance. Period-opening slots continue the
     previous state and consume one visit even when the period is idle.
     """
+    return _slot_model(problem, time_limit, planted, None)
+
+
+def construct_start(problem, time_limit, max_slots=2):
+    """Seek one checked witness. A restricted solve cannot certify cost or infeasibility."""
+    _require(type(max_slots) is int and max_slots > 0, "positive slot count")
+    return _slot_model(problem, time_limit, None, max_slots)
+
+
+def _slot_model(problem, time_limit, planted, max_slots):
     start = monotonic()
     model, highspy = _highs()
     n, horizon = len(problem["demands"]), len(problem["demands"][0])
@@ -255,7 +265,8 @@ def solve_reference(problem, time_limit=60, planted=None):
             slots = []
             elapsed = highspy.highs.highs_linear_expression()
             visits = [[] for _ in range(n)]
-            for s in range(max(1, sum(limits))):
+            width = max(1, sum(limits))
+            for s in range(width if max_slots is None else min(width, max_slots)):
                 state = [model.addBinary() for _ in range(n)]
                 model.addConstr(sum(state) == 1)
                 amounts = []
@@ -336,7 +347,7 @@ def solve_reference(problem, time_limit=60, planted=None):
                           np.asarray(values, dtype=np.float64))
 
     model.setOptionValue("time_limit", max(0, time_limit - (monotonic() - start)))
-    model.minimize(cost)
+    model.minimize(cost if max_slots is None else 0.0 * cost)
     raw_status = model.getModelStatus()
     info = model.getInfo()
     rejected_incumbent = None
@@ -354,12 +365,18 @@ def solve_reference(problem, time_limit=60, planted=None):
                                                periods=periods))
         try:
             value = check(problem, candidate)
-            _require(abs(value - info.objective_function_value) <= EPS * max(1, abs(value)),
-                     "solver and checker objective mismatch")
+            if max_slots is None:
+                _require(abs(value - info.objective_function_value) <= EPS * max(1, abs(value)),
+                         "solver and checker objective mismatch")
             if objective is None or value < objective:
                 objective, incumbent = value, candidate
         except ValueError as error:
             rejected_incumbent = str(error)
+    if max_slots is not None:
+        return dict(status="witness" if incumbent is not None else "unresolved",
+                    objective=objective, solution=incumbent, max_slots=max_slots,
+                    lower_bound=None, absolute_gap=None, rejected_incumbent=rejected_incumbent,
+                    elapsed_s=monotonic() - start)
     bound = max(0.0, info.mip_dual_bound) if isfinite(info.mip_dual_bound) else 0.0
     if objective is not None and bound > objective + EPS * max(1, abs(objective)):
         status = "inconsistent_bound"

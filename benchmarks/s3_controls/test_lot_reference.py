@@ -4,7 +4,7 @@ import unittest
 from importlib.util import find_spec
 
 from .lot_cases import generate_cases
-from .lot_reference import check, solve_reference, tiny_oracle
+from .lot_reference import check, construct_start, solve_reference, tiny_oracle
 
 
 def carry_fixture():
@@ -115,6 +115,17 @@ class ReferenceTests(unittest.TestCase):
                 self.assertAlmostEqual(reference["objective"], objective)
                 self.assertAlmostEqual(reference["lower_bound"], objective)
                 self.assertAlmostEqual(check(problem, reference["solution"]), objective)
+
+    def test_restricted_start_never_certifies_the_model(self):
+        problem, _ = carry_fixture()
+        miss = construct_start(problem, time_limit=5, max_slots=1)
+        self.assertEqual(miss["status"], "unresolved")
+        self.assertIsNone(miss["solution"])
+        hit = construct_start(problem, time_limit=5)
+        self.assertEqual(hit["status"], "witness")
+        self.assertAlmostEqual(check(problem, hit["solution"]), hit["objective"])
+        self.assertIsNone(hit["lower_bound"])
+        self.assertIsNone(hit["absolute_gap"])
 
     def test_shared_production_and_idle_carry(self):
         problem, plan = carry_fixture()

@@ -106,9 +106,45 @@ impl Budget {
         self.moves += 1;
         true
     }
-    #[cfg(feature = "lot-sizing-search")]
+    #[cfg(any(
+        feature = "lot-sizing-search",
+        feature = "quay-calls-search",
+        feature = "cyclic-berth-search"
+    ))]
     pub(crate) fn remaining_moves(&self) -> u64 {
         self.limit.saturating_sub(self.moves)
+    }
+    /// Whether optional work of `moves` fits in `1/move_share` of the remaining
+    /// moves and, at the average cost per move so far, in `1/time_share` of
+    /// the remaining time.
+    #[cfg(any(feature = "quay-calls-search", feature = "cyclic-berth-search"))]
+    pub(crate) fn share_fits(&self, moves: u64, move_share: u64, time_share: u64) -> bool {
+        let seconds_per_move = self.elapsed() / self.moves.max(1) as f64;
+        self.remaining_moves() / move_share.max(1) >= moves
+            && self.remaining() / time_share.max(1) as f64 >= moves as f64 * seconds_per_move
+    }
+    /// Limit optional work to `1/share` of the remaining time and moves.
+    /// Pass the result to `restore` to reinstate the caller's limits.
+    #[cfg(any(feature = "quay-calls-search", feature = "cyclic-berth-search"))]
+    pub(crate) fn narrow(&mut self, share: u64) -> (f64, u64) {
+        let saved = (self.seconds, self.limit);
+        self.seconds = self.elapsed() + self.remaining() / share.max(1) as f64;
+        self.limit = self.moves + self.limit.saturating_sub(self.moves) / share.max(1);
+        saved
+    }
+    #[cfg(any(feature = "quay-calls-search", feature = "cyclic-berth-search"))]
+    pub(crate) fn restore(&mut self, (seconds, limit): (f64, u64)) {
+        self.seconds = seconds;
+        self.limit = limit;
+    }
+    /// Run optional work with at most `1/share` of the remaining time and
+    /// moves. Its moves stay charged; the caller's limits are restored.
+    #[cfg(feature = "quay-calls-search")]
+    pub(crate) fn within_share<T>(&mut self, share: u64, work: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = self.narrow(share);
+        let result = work(self);
+        self.restore(saved);
+        result
     }
     pub fn tick(&mut self) -> bool {
         if self.stopped() {
@@ -192,5 +228,28 @@ mod small_ticks {
         assert!(!live.tick_small(&mut remaining));
         assert_eq!(live.moves(), 1);
         assert!(!Budget::new(0.0, 100, 41).tick_small(&mut 0));
+    }
+
+    #[cfg(feature = "quay-calls-search")]
+    #[test]
+    fn shares_cap_optional_work_and_restore_limits() {
+        let mut budget = Budget::new(5.0, 100, 41);
+        assert!(budget.tick());
+        let spent = budget.within_share(8, |inner| {
+            assert!(inner.remaining() <= 5.0 / 8.0);
+            let mut spent = 0;
+            while inner.tick() {
+                spent += 1;
+            }
+            spent
+        });
+        assert_eq!(spent, 99 / 8);
+        assert_eq!(budget.moves(), 1 + 99 / 8);
+        assert!(budget.remaining() > 4.0);
+        assert!(budget.tick());
+        assert_eq!(budget.stop_reason(), "completed");
+        assert!(Budget::new(5.0, 100_000, 41).share_fits(4096, 8, 8));
+        assert!(!Budget::new(5.0, 20_000, 41).share_fits(4096, 8, 8));
+        assert!(!Budget::new(0.0, 100_000, 41).share_fits(4096, 8, 8));
     }
 }

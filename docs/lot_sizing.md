@@ -27,3 +27,27 @@ uses heuristics and can miss feasible plans on tight instances or plans
 that require additional intermediate setups.
 
 Reference: [Hybrid matheuristics to solve the integrated lot sizing and scheduling problem on parallel machines with sequence-dependent and non-triangular setup](https://doi.org/10.1016/j.ejor.2021.03.050).
+
+With the optional `lot-sizing-search` feature, the solver can build
+a second start when the first construction has no witness. It allocates
+targets backwards from each deadline, prioritizes scarce compatible
+capacity, and reserves setup time as it builds machine paths. A joint
+quantity model enforces minimum runs, shared limits, inventory balance
+and terminal stock. A failed quantity solve can redirect the start
+search around an unmet deadline. All starts pass the schedule checker.
+
+The independent reference fallback example takes a JSON instance with
+the fields accepted by `LotSizing`. It uses HiGHS only when the native
+probe returns without a witness and passes a checked reference start
+back through the public `initial` argument.
+
+```bash
+python -m benchmarks.s3_controls.lot_warm_start problem.json --seconds 5
+```
+
+The fallback first seeks feasibility with at most two visit slots per
+machine and period. This restriction limits switching. It produces no
+global bound, and a failed attempt leaves feasibility open. When time
+remains after a miss, the worker tries the complete visit-slot model.
+The checker computes the original setup and holding cost before native
+improvement. This optional example requires a separate HiGHS process.

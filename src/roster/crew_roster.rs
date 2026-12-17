@@ -680,6 +680,18 @@ mod tests {
         assert_eq!(cancelled.stop_reason(), "cancelled");
         assert_eq!(capped.moves(), 1);
         assert_eq!(expired.moves(), 0);
+
+        // This roster exceeds the global master’s pairing mask, but the same
+        // coverage bottleneck remains repairable in the restricted master.
+        p.pairings.extend((0..64).map(|_| Pairing {
+            aircraft: 99,
+            uncovered_minutes: 1,
+            ..pairing.clone()
+        }));
+        let mut large_budget = Budget::new(1.0, 1000, 41);
+        let repaired = solve(&p, Some(&warm), &mut large_budget).unwrap().unwrap();
+        assert_eq!(repaired.rosters, first.rosters);
+        assert_eq!(check(&p, &repaired), Ok(64.0));
     }
 
     #[cfg(feature = "crew-roster-search")]
