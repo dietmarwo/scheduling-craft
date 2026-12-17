@@ -52,7 +52,8 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python scripts/package_version.py
-      - run: cargo build --release --locked --bin schedule-cli
+      - name: Build the CLI with the same native searches as the Python wheel
+        run: cargo build --release --locked --bin schedule-cli --features "$(python scripts/wheel_features.py)"
       - run: python -m pip install '.[test]'
       - run: SCHEDULE_CLI="$PWD/target/release/schedule-cli" python -m pytest -q
       - run: python benchmarks/paired.py --seconds 0.5

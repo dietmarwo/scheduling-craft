@@ -36,6 +36,8 @@ cp = ["ortools>=9.12"]
 test = ["pytest>=8"]
 
 [tool.maturin]
+# Keep this explicit list in sync with the release decision. Cargo defaults stay unchanged.
+features = ["appointment-search", "baggage-search", "crew-recovery-search", "crew-roster-search", "cyclic-berth-search", "gantry-search", "lot-sizing-search", "personal-search", "quay-calls-search", "shift-search", "surgery-search", "vehicle-crew-search"]
 manifest-path = "bindings/python/Cargo.toml"
 module-name = "scheduling_craft._native"
 python-source = "python"

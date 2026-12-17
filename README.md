@@ -133,12 +133,24 @@ The CLI reads one JSON object with `problem` and optional `solution` on standard
 
 ## Optional native scheduling searches
 
-Each feature enables additional search in a source build. Default builds and `construct` retain their previous behaviour. Choose a comma-separated feature list and use the same list for the Python wheel and CLI. For example, in a Python environment with maturin installed, run
+The Python build selects twelve searches explicitly in `pyproject.toml`. The
+published 0.1.1 wheels predate this change. For a build from this tree, inspect
+`scheduling_craft.native_searches()` to see which searches were compiled.
+A search may skip inputs outside its supported range or return to the ordinary
+solver when the budget runs out. The function reports compiled options only.
+These searches need no external Python solvers.
+
+Cargo keeps its original defaults. To compare the Python extension with a
+matching CLI, run the following from the repository root.
 
 ```sh
-cargo build --release --locked --bin schedule-cli --features appointment-search
-maturin develop --release --locked --features appointment-search
+cargo build --release --locked --bin schedule-cli --features "$(python scripts/wheel_features.py)"
+maturin develop --release --locked
 ```
+
+For a baseline Python build, set `features = []` in a separate checkout and
+rebuild the wheel in a fresh environment. For an isolated trial, list only
+the search under study. Match the CLI to the same list for each run.
 
 These searches use the shared cooperative limits and return checked feasible witnesses. They expose no optimality certificate. Record the build features when comparing traces.
 
@@ -160,7 +172,7 @@ Build alternative completions and select one per duty. Duties may cover the same
 
 ### Lot sizing · `lot-sizing-search`
 
-For small instances, enumerate setup sequences and solve for production quantities across machines and periods using a bounded two-phase simplex method. The model accounts for setup carryover, minimum lots and cumulative demand. Enumeration visits at most 4,096 nodes and runs only when at most a sixteenth of the remaining work cap (at least 65,536 moves) and of the remaining time would be spent on it; smaller work caps keep the default search unchanged. Larger models can still reoptimize selected fixed sequences within the tableau limits. A search move may include a bounded linear solve. All quantities must pass the schedule checker.
+For small instances, enumerate setup sequences and solve for production quantities across machines and periods using a bounded two-phase simplex method. The model accounts for setup carryover, minimum lots and cumulative demand. Enumeration visits at most 4,096 nodes and runs only when at most a sixteenth of the remaining work cap (at least 65,536 moves) and of the remaining time would be spent on it; smaller work caps keep the default search unchanged. Larger models can still reoptimize selected fixed sequences within the tableau limits. A search move may include a bounded linear solve. For a single machine, two items, three or four periods and one setup per item per period, the search can finish after a full enumeration and at least 100,000 moves without an improved feasible solution. The check occurs every 384 trials. This is a heuristic stop. It provides no proof that the result is optimal. All quantities must pass the schedule checker.
 
 ### Baggage handling · `baggage-search`
 

@@ -135,22 +135,29 @@ pub(super) fn quantities(p: &Problem, path: &Solution, budget: &Budget) -> Optio
     Some(route)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum PathSearch {
+    SkippedWork,
+    Incomplete,
+    Exhausted,
+}
+
 pub(super) fn paths(
     p: &Problem,
     best: &mut Option<Solution>,
     cost: &mut f64,
     budget: &mut Budget,
-) -> bool {
+) -> PathSearch {
     let n = p.demands.len();
     let horizon = p.demands[0].len();
     // Below the share, skip enumeration and quantity reoptimization alike so that
     // a small work cap keeps the default local-search trajectory.
     if budget.remaining_moves() / PATH_SHARE < PATH_NODES as u64 {
-        return true;
+        return PathSearch::SkippedWork;
     }
     // Limit recursion depth and avoid enumerating an unbounded setup alphabet.
     if n * p.machines.len() * horizon > 64 || budget.stopped() {
-        return false;
+        return PathSearch::Incomplete;
     }
     let max_visits = p
         .machines
@@ -159,7 +166,7 @@ pub(super) fn paths(
         .flat_map(|period| &period.setup_limits)
         .fold(0usize, |total, &count| total.saturating_add(count));
     if max_visits > 48 {
-        return false;
+        return PathSearch::Incomplete;
     }
     let deadline = budget.elapsed() + budget.remaining() / PATH_SHARE as f64;
     let mut search = Enumeration {
@@ -181,7 +188,11 @@ pub(super) fn paths(
         },
     };
     search.open(0, 0.0);
-    search.nodes < PATH_NODES && !search.budget.stopped() && search.budget.elapsed() < deadline
+    if search.nodes < PATH_NODES && !search.budget.stopped() && search.budget.elapsed() < deadline {
+        PathSearch::Exhausted
+    } else {
+        PathSearch::Incomplete
+    }
 }
 
 struct Enumeration<'a> {

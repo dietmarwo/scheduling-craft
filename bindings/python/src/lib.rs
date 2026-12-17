@@ -104,6 +104,33 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run, m)?)?;
     m.add_function(wrap_pyfunction!(run_tardiness_beam, m)?)?;
     m.add("MODELS", MODELS.to_vec())?;
+    let searches: &[&str] = &[
+        #[cfg(feature = "appointment-search")]
+        "appointment-search",
+        #[cfg(feature = "baggage-search")]
+        "baggage-search",
+        #[cfg(feature = "crew-recovery-search")]
+        "crew-recovery-search",
+        #[cfg(feature = "crew-roster-search")]
+        "crew-roster-search",
+        #[cfg(feature = "cyclic-berth-search")]
+        "cyclic-berth-search",
+        #[cfg(feature = "gantry-search")]
+        "gantry-search",
+        #[cfg(feature = "lot-sizing-search")]
+        "lot-sizing-search",
+        #[cfg(feature = "personal-search")]
+        "personal-search",
+        #[cfg(feature = "quay-calls-search")]
+        "quay-calls-search",
+        #[cfg(feature = "shift-search")]
+        "shift-search",
+        #[cfg(feature = "surgery-search")]
+        "surgery-search",
+        #[cfg(feature = "vehicle-crew-search")]
+        "vehicle-crew-search",
+    ];
+    m.add("NATIVE_SEARCHES", searches.to_vec())?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

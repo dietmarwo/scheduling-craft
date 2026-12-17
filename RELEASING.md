@@ -33,7 +33,7 @@ The first upload creates the project on PyPI and turns the pending publisher int
    cargo fmt --all --check
    cargo clippy --workspace --all-targets --locked -- -D warnings
    cargo test --workspace --locked
-   cargo build --release --locked --bin schedule-cli
+   cargo build --release --locked --bin schedule-cli --features "$(python scripts/wheel_features.py)"
    python -m pip install '.[test]'
    SCHEDULE_CLI="$PWD/target/release/schedule-cli" python -m pytest -q
    ```
@@ -63,3 +63,18 @@ The first upload creates the project on PyPI and turns the pending publisher int
 ## Platforms
 
 Wheels: Linux x86-64 and aarch64 (manylinux2014), macOS x86-64 and arm64, Windows x64, each tested on CPython 3.10 and 3.14. A macOS wheel whose job failed or got no runner is added later; see step 5. Anything else installs from the source distribution, which needs Rust.
+
+## Check native search selection
+
+Review the explicit feature list in `pyproject.toml` before versioning.
+Keep it sorted. Build from a clean checkout and install the resulting wheel
+and the source distribution in separate clean environments. Run
+`scripts/smoke_installed.py` outside the checkout in each environment. It
+compares the compiled feature set against the checkout's release policy.
+From the repository root run
+`python -m unittest benchmarks.s3_controls.test_wheel_searches` against each
+installation to check the enabled searches on small deterministic problems.
+
+To roll back a selection, remove the feature from the list, rebuild both
+artifacts and rerun the same checks. Set the list to `[]` for the original
+no-search policy. Do not reuse a published version for a different wheel.

@@ -5,6 +5,13 @@ All notable changes to scheduling-craft are listed here. The format follows
 versions of the Python package; the Rust crate carries the matching SemVer
 version (`0.1.0a4` = `0.1.0-alpha.4`).
 
+## Unreleased
+
+- Select the twelve native scheduling searches in the Python build. Cargo defaults stay unchanged. Use `native_searches()` to record the compiled features. Fixed-work solutions, moves and traces may differ from 0.1.1.
+- Stop unproductive small single-machine lot-sizing walks after completed path enumeration and a bounded period without progress. Larger instances keep the existing budget.
+- Refine continuous quay schedules with joint position and timing adjustments and tighter time and geometry bounds.
+- Add independent multi-machine lot-sizing controls, exact coefficient scaling for the cyclic berth reference, and checks for the installed Python searches.
+
 ## [0.1.1] - 2026-12-16
 
 ### Added

@@ -102,6 +102,11 @@ class Audit:
     reason: str | None = None
 
 
+def native_searches() -> tuple[str, ...]:
+    """Optional searches compiled into this extension. Eligibility depends on the input and limits."""
+    return tuple(_native.NATIVE_SEARCHES)
+
+
 def capabilities() -> tuple[str, ...]:
     return tuple(_native.MODELS)
 

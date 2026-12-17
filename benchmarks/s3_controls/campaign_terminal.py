@@ -494,6 +494,8 @@ def cyclic_cost(p, solution):
     score = 0
     for v, place, yard in zip(p.vessels, solution["placements"], solution["yard"], strict=True):
         berth, start, mode = (place[k] for k in ("berth", "start", "profile"))
+        assert 0 <= berth < len(p.unloading_distances) and 0 <= mode < len(v["profiles"])
+        assert all(0 <= j < len(p.loading_distances) for j in yard)
         profile = v["profiles"][mode]
         end = start + len(profile)
         assert v["feasible_window"][0] <= start < periods and end <= v["feasible_window"][1]
@@ -506,21 +508,41 @@ def cyclic_cost(p, solution):
             cranes[period] += amount
         score += v["time_weight"] * (max(0, v["expected_window"][0] - start) +
                                      max(0, end - v["expected_window"][1]))
-        score += p.transport_weight * (p.unloading_distances[berth] * v["unloading"]
-                 + sum(p.loading_distances[j][berth] for j in yard) * v["loading"] / v["yard_blocks"])
+        loading = 0
+        if yard:
+            distance = sum(p.loading_distances[j][berth] for j in yard)
+            loading = distance * v["loading"] / v["yard_blocks"]
+        unloading = p.unloading_distances[berth] * v["unloading"]
+        score += p.transport_weight * (loading + unloading)
     assert all(a <= b for a, b in zip(cranes, p.crane_capacity))
     return score
 
 
+class UnsafeCyclicCostScale(ValueError):
+    pass
+
+
 def cyclic_cp(p, cp):
+    from fractions import Fraction
+    from math import lcm
+
+    # JSON cost coefficients are interpreted by their shortest decimal spelling.
+    # Bound the total integer objective so the solver's double-valued reports
+    # also represent every objective exactly.
+    def decimal(value):
+        return Fraction(str(value))
+
+    transport = decimal(p.transport_weight)
     m = cp.CpModel()
     horizon = len(p.crane_capacity)
     occupied, cranes, yard = defaultdict(list), defaultdict(list), defaultdict(list)
     placement, yards, objective = [], [], []
     for i, v in enumerate(p.vessels):
         vessel, selections = [], []
+        time_weight = decimal(v["time_weight"])
         for b, distance in enumerate(p.unloading_distances):
             berth_vars = []
+            unloading = transport * decimal(distance) * decimal(v["unloading"])
             for t in range(v["feasible_window"][0], min(horizon, v["feasible_window"][1])):
                 for k, profile in enumerate(v["profiles"]):
                     end = t + len(profile)
@@ -531,18 +553,22 @@ def cyclic_cp(p, cp):
                     berth_vars.append(take)
                     for time, q in enumerate(profile, t):
                         occupied[b, time % horizon].append(take)
-                        cranes[time % horizon].append(take * q)
-                    cost = v["time_weight"] * (max(0, v["expected_window"][0] - t)
-                                               + max(0, end - v["expected_window"][1]))
-                    objective.append((8 * cost + distance * v["unloading"]) * take)
+                        if q:
+                            cranes[time % horizon].append(take * q)
+                    early = max(0, v["expected_window"][0] - t)
+                    late = max(0, end - v["expected_window"][1])
+                    objective.append((time_weight * (early + late) + unloading, take))
             block_vars = []
-            for j, distances in enumerate(p.loading_distances):
+            count = v["yard_blocks"]
+            blocks = p.loading_distances if count else ()
+            for j, distances in enumerate(blocks):
                 take = m.new_bool_var(f"yard_{i}_{b}_{j}")
                 block_vars.append(take)
                 yard[j].append(take)
-                objective.append(int(distances[b] * v["loading"] / v["yard_blocks"]) * take)
+                loading = transport * decimal(distances[b]) * decimal(v["loading"]) / count
+                objective.append((loading, take))
                 selections.append((take, j))
-            m.add(sum(block_vars) == v["yard_blocks"] * sum(berth_vars))
+            m.add(sum(block_vars) == count * sum(berth_vars))
         m.add_exactly_one(v for v, _ in vessel)
         placement.append(vessel)
         yards.append(selections)
@@ -550,13 +576,17 @@ def cyclic_cp(p, cp):
         m.add_at_most_one(row)
     for t, cap in enumerate(p.crane_capacity):
         m.add(sum(cranes[t]) <= cap)
-    m.minimize(sum(objective))
+    scale = lcm(*(cost.denominator for cost, _ in objective))
+    terms = [(int(cost * scale), take) for cost, take in objective]
+    if scale > 2**53 or sum(abs(cost) for cost, _ in terms) > 2**53:
+        raise UnsafeCyclicCostScale("cyclic berth costs exceed safe exact CP-SAT scaling")
+    m.minimize(sum(cost * take for cost, take in terms))
 
     def decode(solver):
         return dict(placements=[next(a for var, a in row if solver.value(var)) for row in placement],
                     yard=[[j for var, j in row if solver.value(var)] for row in yards])
 
-    return m, decode, 8
+    return m, decode, scale
 
 
 MODELS["cyclic_berth"] = (cyclic_case, cyclic_cp, cyclic_cost)
@@ -671,14 +701,17 @@ def quay_case(seed):
 
 def quay_cost(p, solution):
     from itertools import combinations
+    from math import isfinite
 
     rectangles = [[(x["position"], x["position"] + x["length"], x["start"], x["start"] + x["duration"])
                    for x in port["fixed"]] for port in p.ports]
     score = 0
     for ship, route in zip(p.ships, solution["routes"], strict=True):
+        assert len(route["speeds"]) == len(ship["sailing"])
         prev = None
         for k, (call, visit) in enumerate(zip(ship["calls"], route["visits"], strict=True)):
             x, t = visit["position"], visit["start"]
+            assert isfinite(x) and isfinite(t)
             right = x + ship["length"]
             time = call["minimum_handling"] * (1 + p.position_factor * abs(x - call["ideal_position"]))
             end = t + time
@@ -687,7 +720,10 @@ def quay_cost(p, solution):
             score += (p.handling_weight * time + p.delay_weight * max(0, end - call["expected_finish"])
                       + p.late_weight * max(0, end - call["latest_finish"]))
             if prev is not None:
-                sail = ship["sailing"][k - 1][route["speeds"][k - 1]]
+                options = ship["sailing"][k - 1]
+                speed = route["speeds"][k - 1]
+                assert type(speed) is int and 0 <= speed < len(options)
+                sail = options[speed]
                 arrival = prev + sail["duration"]
                 assert t >= arrival - 1e-8
                 score += sail["cost"] + p.waiting_weight * max(0, t - arrival)
@@ -696,6 +732,7 @@ def quay_cost(p, solution):
     for rows in rectangles:
         for (x, right, t, end), (xx, rr, tt, ee) in combinations(rows, 2):
             assert right <= xx + 1e-8 or rr <= x + 1e-8 or end <= tt + 1e-8 or ee <= t + 1e-8
+    assert isfinite(score)
     return score
 
 

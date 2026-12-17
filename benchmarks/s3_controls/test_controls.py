@@ -26,7 +26,10 @@ def separate_cp(test):
             if isinstance(self, ProjectControls):
                 __import__("pyjobshop")
             return test(self)
-        name = f"benchmarks.s3_controls.test_controls.{type(self).__name__}.{test.__name__}"
+        # pytest can collect this package as s3_controls. The fresh child
+        # starts at the repository root and imports through benchmarks.
+        module = type(self).__module__.rsplit(".", 1)[-1]
+        name = f"benchmarks.s3_controls.{module}.{type(self).__name__}.{test.__name__}"
         subprocess.run([sys.executable, "-B", "-m", "unittest", name],
                        cwd=Path(__file__).resolve().parents[2], check=True, timeout=60,
                        env=dict(os.environ, S3_ISOLATED_CP="1"))
