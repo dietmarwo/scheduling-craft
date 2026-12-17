@@ -13,6 +13,7 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 - Cyclic berth scheduling has an opt-in native search under `cyclic-berth-search`.
 - Gantry scheduling has an opt-in native search under `gantry-search`.
 - Quay call scheduling has an opt-in native search under `quay-calls-search`.
+- Surgery has an opt-in native search under `surgery-search`.
 ## [0.1.1] - 2026-12-16
 
 ### Added
