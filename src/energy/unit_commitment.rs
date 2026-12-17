@@ -394,6 +394,7 @@ struct Increment {
     amount: f64,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn dispatch(
     p: &Problem,
     t: usize,

@@ -184,6 +184,7 @@ pub struct PairLimits {
     pub cancel: crate::Cancellation,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_pair<P, S>(
     action: &str,
     input: &str,

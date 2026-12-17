@@ -874,6 +874,7 @@ struct Trial {
 }
 
 impl Trial {
+    #[allow(clippy::too_many_arguments)]
     fn evaluate(
         self,
         shop: &Shop<'_>,

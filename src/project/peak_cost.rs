@@ -140,10 +140,11 @@ impl Profile {
                 }
                 if let Some((width, summary)) = self.blocks.as_mut().filter(|_| !span.is_empty()) {
                     let width = *width;
-                    for block in span.start / width..=(span.end - 1) / width {
+                    let (low, high) = (span.start / width, (span.end - 1) / width);
+                    for (block, peak) in summary[k].iter_mut().enumerate().take(high + 1).skip(low)
+                    {
                         let first = block * width;
                         let end = (first + width).min(load.len());
-                        let peak = &mut summary[k][block];
                         // A full block changes uniformly. A partial removal can
                         // expose a peak anywhere in the block.
                         if span.start <= first && end <= span.end {
