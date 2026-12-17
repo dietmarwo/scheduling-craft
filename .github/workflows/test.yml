@@ -56,6 +56,8 @@ jobs:
         run: cargo build --release --locked --bin schedule-cli --features "$(python scripts/wheel_features.py)"
       - run: python -m pip install '.[test]'
       - run: SCHEDULE_CLI="$PWD/target/release/schedule-cli" python -m pytest -q
+      - name: Verify the selected native searches on checked examples
+        run: python -B -m unittest benchmarks.s3_controls.test_wheel_searches
       - run: python benchmarks/paired.py --seconds 0.5
   optional-backends:
     runs-on: ubuntu-latest

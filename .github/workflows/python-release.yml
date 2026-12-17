@@ -185,6 +185,7 @@ jobs:
             (cd "$RUNNER_TEMP" && "$venv/bin/python" -I "$GITHUB_WORKSPACE/scripts/smoke_installed.py")
             (cd "$RUNNER_TEMP" && "$venv/bin/python" -I "$GITHUB_WORKSPACE/examples/load_balance.py")
             "$venv/bin/python" -m pytest -q -p no:cacheprovider tests
+            "$venv/bin/python" -B -m unittest benchmarks.s3_controls.test_wheel_searches
           done
       - uses: actions/upload-artifact@v7.0.2
         with:
@@ -223,6 +224,7 @@ jobs:
             (cd "$RUNNER_TEMP" && "$venv/bin/python" -I "$GITHUB_WORKSPACE/scripts/smoke_installed.py")
             (cd "$RUNNER_TEMP" && "$venv/bin/python" -I "$GITHUB_WORKSPACE/examples/load_balance.py")
             "$venv/bin/python" -m pytest -q -p no:cacheprovider tests
+            "$venv/bin/python" -B -m unittest benchmarks.s3_controls.test_wheel_searches
           done
       - uses: actions/upload-artifact@v7.0.2
         with:

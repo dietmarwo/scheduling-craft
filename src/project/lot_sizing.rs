@@ -900,9 +900,9 @@ pub fn solve(
 mod tests {
     use super::*;
 
+    /// One machine, two items, three periods, every setup limit one.
     #[cfg(feature = "lot-sizing-search")]
-    #[test]
-    fn stagnation_requires_completed_path_search() {
+    fn small_class() -> Problem {
         let mut p = example();
         for demands in &mut p.demands {
             demands.push(0.25);
@@ -916,6 +916,26 @@ mod tests {
             setup_limits: vec![1; 2],
         };
         p.machines[0].periods = vec![period; 3];
+        p
+    }
+
+    #[cfg(feature = "lot-sizing-search")]
+    #[test]
+    fn stagnation_exit_is_limited_to_the_small_class() {
+        // One wider setup limit puts the same data outside the class. The
+        // walk then uses its whole work budget.
+        let mut p = small_class();
+        p.machines[0].periods[0].setup_limits = vec![2, 1];
+        let mut budget = Budget::new(60.0, 200_000, 41);
+        let solution = solve(&p, None, &mut budget).unwrap().unwrap();
+        assert!(check(&p, &solution).unwrap() > EPS);
+        assert_eq!(budget.moves(), 200_000);
+    }
+
+    #[cfg(feature = "lot-sizing-search")]
+    #[test]
+    fn stagnation_requires_completed_path_search() {
+        let p = small_class();
         let mut best = None;
         let mut cost = f64::INFINITY;
         let mut expired = Budget::new(0.0, 200_000, 41);
