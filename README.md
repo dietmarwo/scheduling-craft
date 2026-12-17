@@ -74,7 +74,7 @@ Prebuilt wheels on [PyPI](https://pypi.org/project/scheduling-craft/) cover CPyt
 python -m pip install scheduling-craft
 ```
 
-Pin the version (`scheduling-craft==0.1.0`) for reproducible runs; the API can still change before 1.0. To build from the repository root instead, use CPython 3.10 or newer, a C linker and recent stable Rust (tested with 1.90 and 1.97):
+Pin the version (`scheduling-craft==0.1.1`) for reproducible runs; the API can still change before 1.0. To build from the repository root instead, use CPython 3.10 or newer, a C linker and recent stable Rust (tested with 1.90 and 1.97):
 
 ```sh
 python -m pip install .

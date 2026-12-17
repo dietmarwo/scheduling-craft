@@ -5,7 +5,7 @@ All notable changes to scheduling-craft are listed here. The format follows
 versions of the Python package; the Rust crate carries the matching SemVer
 version (`0.1.0a4` = `0.1.0-alpha.4`).
 
-## [0.1.1] - Unreleased
+## [0.1.1] - 2026-12-16
 
 ### Added
 
@@ -31,6 +31,25 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 
 ### Changed
 
+- Faster native searches, from three rounds of paired performance
+  experiments. Fixed-work answers are unchanged. An independent review
+  compared objectives, solutions, move counts and trace hashes on 462
+  instances, with default and all features, against the code before these
+  changes and found them identical. Development measurements on generated
+  inputs:
+  - Round one: 72% less time on long peak-cost horizons, 68% on scenario
+    assignment, 51% on ordinary flow shops and 38% on lot sizing.
+  - Round two: 74% less time on no-idle flow shops, 26% on scaled surgery
+    recourse, 13% on lot sizing and 9% on order windows.
+  - Round three: over 36 public models, 1.4% less time with one worker
+    and 38% less with two.
+- Two workers (`Limits(workers=2)`) decode the request once and run both
+  searches in one native call. The result is still the better checked
+  answer of the two seeds, with the moves of both. Peak-cost solves and
+  improvements keep two independent workers.
+- Install the Python package and its extension together. The 0.1.1
+  extension adds the native pair call. A development build without it
+  falls back to two independent workers.
 - Reserve up to 30 ms of the Python time-only search allowance for the final
   audit and result handling.
 - Exclude `docs/images/` from the source distribution.
@@ -147,6 +166,6 @@ package is published on PyPI; the Rust crate is not published on crates.io.
 - `scheduling_craft.__version__` reports the PyPI version (`0.1.0a4`). The
   import check against the extension's Cargo version is unchanged.
 
-[0.1.1]: https://github.com/dietmarwo/scheduling-craft/compare/v0.1.0...HEAD
+[0.1.1]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.1.1
 [0.1.0]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.1.0
 [0.1.0a4]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.1.0a4
