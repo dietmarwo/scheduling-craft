@@ -108,6 +108,8 @@ jobs:
             python -I "$GITHUB_WORKSPACE/scripts/smoke_installed.py"
           cd "$GITHUB_WORKSPACE"
           python -m pytest -q -p no:cacheprovider tests
+      - name: Verify the selected native searches on checked examples
+        run: python -B -m unittest benchmarks.s3_controls.test_wheel_searches
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: dist-sdist
@@ -146,6 +148,8 @@ jobs:
       - name: Test suite against the installed wheel
         shell: bash
         run: python -m pytest -q -p no:cacheprovider tests
+      - name: Verify the selected native searches on checked examples
+        run: python -B -m unittest benchmarks.s3_controls.test_wheel_searches
 
   # macOS: build and test on the same runner. Not in a matrix, so that each
   # platform has its own result for "check" and "publish".
@@ -181,6 +185,7 @@ jobs:
             (cd "$RUNNER_TEMP" && "$venv/bin/python" -I "$GITHUB_WORKSPACE/scripts/smoke_installed.py")
             (cd "$RUNNER_TEMP" && "$venv/bin/python" -I "$GITHUB_WORKSPACE/examples/load_balance.py")
             "$venv/bin/python" -m pytest -q -p no:cacheprovider tests
+            "$venv/bin/python" -B -m unittest benchmarks.s3_controls.test_wheel_searches
           done
       - uses: actions/upload-artifact@v7.0.2
         with:
@@ -219,6 +224,7 @@ jobs:
             (cd "$RUNNER_TEMP" && "$venv/bin/python" -I "$GITHUB_WORKSPACE/scripts/smoke_installed.py")
             (cd "$RUNNER_TEMP" && "$venv/bin/python" -I "$GITHUB_WORKSPACE/examples/load_balance.py")
             "$venv/bin/python" -m pytest -q -p no:cacheprovider tests
+            "$venv/bin/python" -B -m unittest benchmarks.s3_controls.test_wheel_searches
           done
       - uses: actions/upload-artifact@v7.0.2
         with:

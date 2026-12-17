@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import threading
+import runpy
 from importlib.metadata import version as dist_version
 from pathlib import Path
 
@@ -23,6 +24,15 @@ expected = os.environ.get("EXPECTED_VERSION")
 assert sc.__version__ == dist_version("scheduling-craft"), (sc.__version__, dist_version("scheduling-craft"))
 if expected:
     assert sc.__version__ == expected, (sc.__version__, expected)
+
+# Run under -I, so importing a sibling script by module name is unreliable.
+policy = runpy.run_path(str(here / "scripts" / "wheel_features.py"))
+expected_searches = policy["selected"]()
+from scheduling_craft import _native
+actual_searches = tuple(_native.NATIVE_SEARCHES)
+if actual_searches != expected_searches:
+    raise SystemExit(f"installed searches {actual_searches} differ from {expected_searches}")
+print(f"Verified native searches: {actual_searches}")
 
 assert len(sc.capabilities()) == 42, sc.capabilities()
 

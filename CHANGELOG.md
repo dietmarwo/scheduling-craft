@@ -5,6 +5,53 @@ All notable changes to scheduling-craft are listed here. The format follows
 versions of the Python package; the Rust crate carries the matching SemVer
 version (`0.1.0a4` = `0.1.0-alpha.4`).
 
+## [0.2.0] - 2026-12-17
+
+The Python wheels now contain the twelve native searches that 0.1.1 offered
+only as Cargo features. Answers, move counts and traces at a fixed work budget
+can differ from 0.1.1, and some models take longer for the same answer. Pin
+`scheduling-craft==0.1.1` to keep the earlier behaviour.
+
+### Added
+
+- `scheduling_craft.native_searches()` reports the optional searches compiled
+  into the extension.
+- Independent multi-machine lot-sizing controls, exact coefficient scaling for
+  the cyclic berth reference, boundary cases for every search and a check of
+  the installed searches, all under `benchmarks/s3_controls`.
+
+### Changed
+
+- The Python build selects the twelve native searches through an explicit
+  list in `pyproject.toml`. Cargo defaults stay unchanged: a Rust build
+  without features behaves as 0.1.1.
+- Lot sizing with `lot-sizing-search`: for one machine, two items, three or
+  four periods and all setup limits one, the walk stops after the path
+  enumeration completed and 100,000 moves brought no improvement. The stop
+  reason is `completed`, which never claims an optimum. Larger instances keep
+  the existing budget.
+- Quay calls with `quay-calls-search`: joint adjustment of positions and
+  times, reopening of delayed groups of ships, and tighter time and geometry
+  bounds.
+
+### Results
+
+Development measurements on generated instances. They describe these
+instances and hosts only.
+
+- **Against the 0.1.1 wheel at one million moves**, 24 fresh cases for each
+  of the twelve models: 148 better, 140 equal, none worse.
+- **Lot-sizing exit**, 24 original and 24 fresh small cases: the same checked
+  cost as without the exit, at a median time 9.8 and 10.1 times lower.
+- **Deadlines in review**: 648 time-only calls over 36 generated models at
+  0.05, 0.2 and 1 second with one and two workers. Every call returned before
+  its deadline and passed its check. Against the 0.1.1 wheel 90 were better,
+  552 equal and none worse.
+- **Cost of the searches**: several models spend more time even when the
+  cost ties. A large warm crew-roster case took about 31 seconds for a tie.
+  To leave a search out, remove its feature from the list and build from
+  source.
+
 ## [0.1.1] - 2026-12-16
 
 ### Added
@@ -178,6 +225,7 @@ package is published on PyPI; the Rust crate is not published on crates.io.
 - `scheduling_craft.__version__` reports the PyPI version (`0.1.0a4`). The
   import check against the extension's Cargo version is unchanged.
 
+[0.2.0]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.2.0
 [0.1.1]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.1.1
 [0.1.0]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.1.0
 [0.1.0a4]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.1.0a4

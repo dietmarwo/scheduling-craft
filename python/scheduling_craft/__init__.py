@@ -11,8 +11,8 @@ from typing import Any
 from . import _native, energy, parallel, project, roster, shop, transit, scenario, terminal
 from ._native import Cancellation as Cancellation
 
-__version__ = "0.1.1"
-_NATIVE_VERSION = "0.1.1"
+__version__ = "0.2.0"
+_NATIVE_VERSION = "0.2.0"
 if _native.__version__ != _NATIVE_VERSION:
     raise ImportError(f"Stale scheduling-craft extension {_native.__version__}. "
                       "Reinstall the matching wheel.")
@@ -100,6 +100,11 @@ class Audit:
     feasible: bool
     objective: float | None
     reason: str | None = None
+
+
+def native_searches() -> tuple[str, ...]:
+    """Optional searches compiled into this extension. Eligibility depends on the input and limits."""
+    return tuple(_native.NATIVE_SEARCHES)
 
 
 def capabilities() -> tuple[str, ...]:

@@ -6,6 +6,9 @@ mod search;
 
 const EPS: f64 = 1e-7;
 
+#[cfg(feature = "lot-sizing-search")]
+const STAGNATION_MOVES: u64 = 100_000;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Problem {
@@ -756,19 +759,42 @@ pub fn solve(
     let mut undo = Undo::default();
     #[cfg(feature = "lot-sizing-search")]
     let mut reoptimize = false;
+    #[cfg(feature = "lot-sizing-search")]
+    let stop_on_stall = p.demands.len() == 2
+        && matches!(p.machines.as_slice(), [machine]
+            if (3..=4).contains(&machine.periods.len())
+                && machine.periods.iter().all(|period| period.setup_limits == [1, 1]))
+        && !budget.construct_only();
+    #[cfg(feature = "lot-sizing-search")]
+    let mut last_change = 0;
+    #[cfg(feature = "lot-sizing-search")]
+    let mut paths_exhausted = false;
     loop {
         #[cfg(feature = "lot-sizing-search")]
         if trial == 1 && !budget.construct_only() {
             let before = best_cost;
-            reoptimize = !search::paths(p, &mut best, &mut best_cost, budget);
+            let paths = search::paths(p, &mut best, &mut best_cost, budget);
+            reoptimize = paths == search::PathSearch::Incomplete;
+            paths_exhausted = paths == search::PathSearch::Exhausted;
             if best_cost <= EPS {
                 break;
             }
             // Leave the default trajectory untouched unless the enumeration improved it.
             if best_cost < before {
+                last_change = budget.moves();
                 working.clone_from(&best);
                 working_cost = best_cost;
             }
+        }
+        // Allow a full restart cycle to finish before checking the heuristic.
+        #[cfg(feature = "lot-sizing-search")]
+        if stop_on_stall
+            && paths_exhausted
+            && best.is_some()
+            && trial.is_multiple_of(384)
+            && budget.moves() - last_change >= STAGNATION_MOVES
+        {
+            break;
         }
         if !budget.tick() {
             break;
@@ -796,6 +822,10 @@ pub fn solve(
             };
             if cost + EPS < best_cost {
                 budget.record(cost);
+                #[cfg(feature = "lot-sizing-search")]
+                {
+                    last_change = budget.moves();
+                }
                 best = Some(current.clone());
                 best_cost = cost;
                 if budget.construct_only() || cost <= EPS {
@@ -848,6 +878,10 @@ pub fn solve(
         };
         if cost + EPS < best_cost {
             budget.record(cost);
+            #[cfg(feature = "lot-sizing-search")]
+            {
+                last_change = budget.moves();
+            }
             best = Some(candidate.clone());
             best_cost = cost;
             if budget.construct_only() || cost <= EPS {
@@ -865,6 +899,55 @@ pub fn solve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One machine, two items, three periods, every setup limit one.
+    #[cfg(feature = "lot-sizing-search")]
+    fn small_class() -> Problem {
+        let mut p = example();
+        for demands in &mut p.demands {
+            demands.push(0.25);
+        }
+        for limits in &mut p.production_limits {
+            limits.push(1.0);
+        }
+        let period = Period {
+            capacity: 2.5,
+            processing_times: vec![1.0; 2],
+            setup_limits: vec![1; 2],
+        };
+        p.machines[0].periods = vec![period; 3];
+        p
+    }
+
+    #[cfg(feature = "lot-sizing-search")]
+    #[test]
+    fn stagnation_exit_is_limited_to_the_small_class() {
+        // One wider setup limit puts the same data outside the class. The
+        // walk then uses its whole work budget.
+        let mut p = small_class();
+        p.machines[0].periods[0].setup_limits = vec![2, 1];
+        let mut budget = Budget::new(60.0, 200_000, 41);
+        let solution = solve(&p, None, &mut budget).unwrap().unwrap();
+        assert!(check(&p, &solution).unwrap() > EPS);
+        assert_eq!(budget.moves(), 200_000);
+    }
+
+    #[cfg(feature = "lot-sizing-search")]
+    #[test]
+    fn stagnation_requires_completed_path_search() {
+        let p = small_class();
+        let mut best = None;
+        let mut cost = f64::INFINITY;
+        let mut expired = Budget::new(0.0, 200_000, 41);
+        assert_eq!(
+            search::paths(&p, &mut best, &mut cost, &mut expired),
+            search::PathSearch::Incomplete
+        );
+        let mut budget = Budget::new(10.0, 200_000, 41);
+        let solution = solve(&p, None, &mut budget).unwrap().unwrap();
+        assert!(check(&p, &solution).unwrap() > EPS);
+        assert!((STAGNATION_MOVES..200_000).contains(&budget.moves()));
+    }
 
     #[test]
     fn eps_demand_without_a_lot_cannot_prebuild() {
@@ -1139,7 +1222,10 @@ mod tests {
         // Below the enumeration share the default trajectory runs unchanged.
         let mut small = Budget::new(1.0, 1000, 7);
         let (mut none, mut cost) = (None, f64::INFINITY);
-        assert!(search::paths(&p, &mut none, &mut cost, &mut small));
+        assert_eq!(
+            search::paths(&p, &mut none, &mut cost, &mut small),
+            search::PathSearch::SkippedWork
+        );
         assert!(none.is_none() && small.moves() == 0);
         let limit = 1 << 17;
         let mut budget = Budget::new(10.0, limit, 7);

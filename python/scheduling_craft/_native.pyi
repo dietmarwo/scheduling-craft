@@ -5,6 +5,7 @@ class Cancellation:
 
 def run(model: str, action: str, request: str, seconds: float, seed: int, max_moves: int | None, token: Cancellation) -> str: ...
 MODELS: list[str]
+NATIVE_SEARCHES: list[str]
 __version__: str
 
 def run_tardiness_beam(request: str, bound: str, seconds: float, seed: int, max_moves: int | None, token: Cancellation) -> str: ...

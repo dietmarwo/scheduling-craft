@@ -74,7 +74,7 @@ Prebuilt wheels on [PyPI](https://pypi.org/project/scheduling-craft/) cover CPyt
 python -m pip install scheduling-craft
 ```
 
-Pin the version (`scheduling-craft==0.1.1`) for reproducible runs; the API can still change before 1.0. To build from the repository root instead, use CPython 3.10 or newer, a C linker and recent stable Rust (tested with 1.90 and 1.97):
+Pin the version (`scheduling-craft==0.2.0`) for reproducible runs; the API can still change before 1.0. To build from the repository root instead, use CPython 3.10 or newer, a C linker and recent stable Rust (tested with 1.90 and 1.97):
 
 ```sh
 python -m pip install .
@@ -100,7 +100,7 @@ The two final loads are 15 and 15. For a single budget, call `solve(p, limits=..
 ## Search limits and status
 
 - `feasible` means the returned witness passed the full model checker. `no_incumbent` means the search has no witness. Neither status proves optimality or infeasibility. A finite neighborhood may finish before its time limit.
-- `Limits` defaults to one second, one million model-specific work units, seed 41 and one worker. A work unit can mean a search node, a trial move, a batch of columns or a construction attempt. The work cap can end a search early with `stop_reason == "work_limit"`. Pass `Limits(seconds=5, max_moves=None)` to remove the work cap. This requires finite, nonnegative seconds. The search can still finish early with `stop_reason == "completed"`. The Python `solve`, `improve` and `construct` functions reserve 10% of a time-only allowance, capped at 30 ms, for the final audit and result handling.
+- `Limits` defaults to one second, one million model-specific work units, seed 41 and one worker. A work unit can mean a search node, a trial move, a batch of columns or a construction attempt. The work cap can end a search early with `stop_reason == "work_limit"`. Pass `Limits(seconds=5, max_moves=None)` to remove the work cap. This requires finite, nonnegative seconds. The search can still finish early with `stop_reason == "completed"`. That reason says that the search ended on its own. It never claims an optimum. The Python `solve`, `improve` and `construct` functions reserve 10% of a time-only allowance, capped at 30 ms, for the final audit and result handling.
 - The optional second worker runs an independent seed with the same work cap and shared time allowance. Python returns the better checked answer. Moves are summed. First feasibility is the earliest reported time, while seed, improvements and stop reason describe the selected worker. Deterministic methods can repeat work.
 - Pass a `sc.Cancellation()` object as `cancel=` and call its `cancel()` from another thread. Rust releases the GIL during search. Stopping is cooperative. Large validation, sorting, serialization and external backend calls can run past the requested time. Use a separate process and a safety margin for a hard deadline.
 - Counters use the native monotonic clock. Integer costs cross the common API as double precision, so keep exact comparisons below 2^53. A witness carries decisions only. An external application should always verify exported IDs, units and cost.
@@ -133,12 +133,24 @@ The CLI reads one JSON object with `problem` and optional `solution` on standard
 
 ## Optional native scheduling searches
 
-Each feature enables additional search in a source build. Default builds and `construct` retain their previous behaviour. Choose a comma-separated feature list and use the same list for the Python wheel and CLI. For example, in a Python environment with maturin installed, run
+The Python build selects twelve searches explicitly in `pyproject.toml`. The
+wheels contain them from 0.2.0 on; the 0.1.1 wheels have none. Inspect
+`scheduling_craft.native_searches()` to see which searches were compiled.
+A search may skip inputs outside its supported range or return to the ordinary
+solver when the budget runs out. The function reports compiled options only.
+These searches need no external Python solvers.
+
+Cargo keeps its original defaults. To compare the Python extension with a
+matching CLI, run the following from the repository root.
 
 ```sh
-cargo build --release --locked --bin schedule-cli --features appointment-search
-maturin develop --release --locked --features appointment-search
+cargo build --release --locked --bin schedule-cli --features "$(python scripts/wheel_features.py)"
+maturin develop --release --locked
 ```
+
+For a baseline Python build, set `features = []` in a separate checkout and
+rebuild the wheel in a fresh environment. For an isolated trial, list only
+the search under study. Match the CLI to the same list for each run.
 
 These searches use the shared cooperative limits and return checked feasible witnesses. They expose no optimality certificate. Record the build features when comparing traces.
 
@@ -160,7 +172,7 @@ Build alternative completions and select one per duty. Duties may cover the same
 
 ### Lot sizing · `lot-sizing-search`
 
-For small instances, enumerate setup sequences and solve for production quantities across machines and periods using a bounded two-phase simplex method. The model accounts for setup carryover, minimum lots and cumulative demand. Enumeration visits at most 4,096 nodes and runs only when at most a sixteenth of the remaining work cap (at least 65,536 moves) and of the remaining time would be spent on it; smaller work caps keep the default search unchanged. Larger models can still reoptimize selected fixed sequences within the tableau limits. A search move may include a bounded linear solve. All quantities must pass the schedule checker.
+For small instances, enumerate setup sequences and solve for production quantities across machines and periods using a bounded two-phase simplex method. The model accounts for setup carryover, minimum lots and cumulative demand. Enumeration visits at most 4,096 nodes and runs only when at most a sixteenth of the remaining work cap (at least 65,536 moves) and of the remaining time would be spent on it; smaller work caps keep the default search unchanged. Larger models can still reoptimize selected fixed sequences within the tableau limits. A search move may include a bounded linear solve. For a single machine, two items, three or four periods and one setup per item per period, the search can finish after a full enumeration and at least 100,000 moves without an improved feasible solution. The check occurs every 384 trials. This is a heuristic stop. It provides no proof that the result is optimal. All quantities must pass the schedule checker.
 
 ### Baggage handling · `baggage-search`
 

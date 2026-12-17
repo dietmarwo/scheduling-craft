@@ -112,3 +112,34 @@ the input digest, wheel and backend package versions and work limit before
 skipping an existing row. Use the same source revision for reproducible
 replay and one writer for each output file. The full model and budget
 matrix and follow-up criteria are in [increment7-results.md](increment7-results.md).
+
+## Native search and reference checks
+
+Run these commands in the repository root with the selected wheel installed.
+The reference tests need the corresponding scheduling extras. Run the HiGHS
+and OR-Tools tests in separate processes.
+
+```sh
+python -m unittest benchmarks.s3_controls.test_wheel_searches
+python -m unittest benchmarks.s3_controls.test_lot_reference
+python -m unittest benchmarks.s3_controls.test_cyclic_berth_control
+python -m benchmarks.s3_controls.feature_boundaries --build selected > selected.jsonl
+```
+
+Compare the last command across separate environments by model, input hash,
+action and work cap. Keep constructor output, missing witnesses and infeasible
+inputs separate from objective comparisons. The native checker and another
+objective calculation validate each solution.
+
+Use `lot_reference.tiny_oracle` to enumerate setup paths and solve a joint
+production LP for small cases. `lot_reference.solve_reference` builds a
+continuous-quantity MILP with shared production and inventory constraints.
+The input is a dictionary. `lot_cases.generate_cases()` supplies examples
+with feasible starting schedules. Record time limits and open bounds, even
+when a start was supplied.
+
+For cyclic berth inputs outside the synthetic generator's coefficient range,
+call `cyclic_berth_control.checked_reference` to select exact integer scaling
+or a continuous-cost HiGHS reference. The ordinary CP-SAT campaign refuses
+unsafe integer scaling. The quay CP-SAT control uses a bounded grid. Its
+optimality results apply only to that grid.
