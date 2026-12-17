@@ -166,6 +166,30 @@ For small instances, enumerate setup sequences and solve for production quantiti
 
 Enumerate feasible flight assignments, discard dominated load profiles and branch on the flight with the fewest remaining options. The peak-cost bound handles nonmonotone penalties. Limits on flight count, profile storage and search domains protect the existing incumbent on wide instances.
 
+### Crew rostering · `crew-roster-search`
+
+Build legal monthly rosters per crew member and combine them under pairing demand limits. Remaining crew availability and achievable coverage bound the search. The master is limited to 64 crew, 64 positive-demand pairings and 131,072 roster choices. A prefix that fails a reserve rule can still be extended.
+
+### Cyclic berth scheduling · `cyclic-berth-search`
+
+Combine berth assignments with cyclic timing and crane-capacity checks. Yard assignment prices give a bound before the exact yard assignment is known. The search covers up to 16 vessels, 16 berths, 128 periods and 128 yard blocks within its work budget.
+
+### Gantry scheduling · `gantry-search`
+
+Branch on crane service events. Check the travel and separation of the two cranes, bound the unfinished work and memoize partial schedules. The specialized search handles end slots up to 64 and up to 16 jobs per side. Larger inputs retain the existing search.
+
+### Quay call scheduling · `quay-calls-search`
+
+Improve checked routes using continuous berth positions and starts. Reoptimize small groups of ships, then use a linear relaxation and branch on conflicting rectangles, sailing choices and handling durations. Geometry, tableau size and search depth are capped. A completed call provides no certificate of optimality.
+
+### Surgery · `surgery-search`
+
+Build room plans by packing each surgeon’s cases together and checking load and span limits. Use patient prices and memoization to combine plans across days. The extra search covers up to 24 patients, 24 rooms and 64 surgeons. Where a hospital has multiple rooms on one day, the added search considers at most one room per surgeon that day. The original search can still supply other feasible schedules.
+
+### Vehicle and crew scheduling · `vehicle-crew-search`
+
+For changeovers, search joint one- and two-piece duties and cover the selected pieces with vehicle paths. Fleet and crew bounds prune the search. Limits include 128 trips, 4,096 pieces and 65,536 duties. Without changeovers the original solver remains in use.
+
 ## Optional comparisons and development
 
 Install `.[cp]` for the OR-Tools job shop comparison and the [flexible-shop CP-SAT control](docs/flexible_cp.md) (`scheduling_craft.flexible_cp`), or `.[mip]` for HiGHS duty selection and SciPy dispatch. The [single-machine tardiness beam](docs/compact_tardiness.md#experimental-single-machine-search) (`scheduling_craft.tardiness_beam`) is native and needs no extra. The LP-IP-craft comparison needs a separate build exposing its partition API. These controls are explicit calls. [Method notes and boundaries](docs/reference-mapping.md) describe what each control tests.

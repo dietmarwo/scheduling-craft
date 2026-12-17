@@ -9,6 +9,18 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 
 ### Added
 
+- Crew rostering has an opt-in native search under `crew-roster-search`.
+- Cyclic berth scheduling has an opt-in native search under `cyclic-berth-search`.
+- Gantry scheduling has an opt-in native search under `gantry-search`.
+- Quay call scheduling has an opt-in native search under `quay-calls-search`.
+- Surgery has an opt-in native search under `surgery-search`.
+- Vehicle and crew scheduling has an opt-in native search under `vehicle-crew-search`.
+- In review, these six searches were never worse than the default build at
+  the same move budget, and every returned schedule passed its check. They
+  give no certificate of optimality.
+- All twelve opt-in searches are off by default and are not in the published
+  wheels. To use them, build the library, CLI and Python bindings from source
+  with the matching Cargo features.
 - Add joint baggage assignment under `baggage-search`.
 - Add bounded setup enumeration and continuous production optimization under `lot-sizing-search`.
 - Coordinate duty completions with the opt-in `crew-recovery-search` feature.

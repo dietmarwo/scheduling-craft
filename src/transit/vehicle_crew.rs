@@ -3,6 +3,9 @@ use super::depot_routes::{path_cover, Route};
 use crate::Budget;
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "vehicle-crew-search")]
+mod search;
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Trip {
@@ -633,6 +636,15 @@ pub fn solve(
             }
         }
     }
+    #[cfg(feature = "vehicle-crew-search")]
+    if !budget.construct_only()
+        && !budget.stopped()
+        && p.changeovers
+        && (1..=u128::BITS as usize).contains(&p.trips.len())
+        && search::improve(p, &mut best, budget).is_some()
+    {
+        return Ok(best.map(|(_, s)| s));
+    }
     if p.trips.len() <= 6 {
         exhaustive(p, &mut best, budget);
     }
@@ -732,6 +744,123 @@ mod tests {
         assert!(check(&p, &changeover).unwrap_err().contains("work rules"));
         p.duty_types[1].break_min = Some(29.);
         assert!(check(&p, &valid).unwrap_err().contains("work rules"));
+    }
+
+    #[cfg(feature = "vehicle-crew-search")]
+    fn paired_pieces() -> (Problem, Solution) {
+        let mut p = sample();
+        p.trips.clear();
+        p.sign_on = 0.;
+        p.sign_off = 0.;
+        p.duty_types = vec![DutyType {
+            piece_count: 2,
+            piece_min: 40.,
+            piece_max: 45.,
+            break_min: Some(12.),
+            duty_max: Some(100.),
+            work_max: Some(90.),
+            start_min: None,
+            start_max: None,
+            end_max: None,
+        }];
+        for k in 0..4 {
+            let start = 60. + 55. * k as f64;
+            p.trips.extend([
+                Trip {
+                    start,
+                    end: start + 15.,
+                    origin: 1,
+                    destination: 2,
+                },
+                Trip {
+                    start: start + 15.,
+                    end: start + 30.,
+                    origin: 2,
+                    destination: 1,
+                },
+            ]);
+        }
+        let warm = Solution {
+            routes: vec![route(vec![0, 1, 2, 3]), route(vec![4, 5, 6, 7])],
+            duties: vec![
+                duty(0, vec![vec![0, 1], vec![2, 3]]),
+                duty(0, vec![vec![4, 5], vec![6, 7]]),
+            ],
+        };
+        (p, warm)
+    }
+
+    #[cfg(feature = "vehicle-crew-search")]
+    #[test]
+    fn joint_search_covers_pieces_that_are_legal_only_in_pairs() {
+        let (p, warm) = paired_pieces();
+        assert_eq!(check(&p, &warm), Ok(4.));
+        let mut fingerprints = Vec::new();
+        for start in [None, None, Some(&warm)] {
+            let mut budget = Budget::new(5., 50_000, 17);
+            let solution = solve(&p, start, &mut budget).unwrap().unwrap();
+            // Four forced pieces require two duties and can share one vehicle.
+            assert_eq!(check(&p, &solution), Ok(3.));
+            fingerprints.push((budget.moves(), budget.trace_hash()));
+        }
+        assert_eq!(fingerprints[0], fingerprints[1]);
+    }
+
+    #[cfg(feature = "vehicle-crew-search")]
+    #[test]
+    fn joint_search_matches_vehicle_enumeration_with_multiple_depots() {
+        for spacing in [14., 18., 26.] {
+            for break_min in [0., 13., 25.] {
+                let mut p = sample();
+                p.depots.push(2);
+                p.duty_types[1].break_min = Some(break_min);
+                p.duty_types[1].start_min = None;
+                p.duty_types[1].start_max = None;
+                p.duty_types[1].end_max = None;
+                p.trips = (0..6)
+                    .map(|i| {
+                        let start = 60. + spacing * i as f64 + (i % 3) as f64;
+                        Trip {
+                            start,
+                            end: start + 12. + (i % 2) as f64,
+                            origin: 1 + i % 2,
+                            destination: 2 - i % 2,
+                        }
+                    })
+                    .collect();
+                p.trips.rotate_left(2);
+                let mut reference = None;
+                exhaustive(&p, &mut reference, &mut Budget::new(5., 250_000, 17));
+                let mut best = None;
+                search::improve(&p, &mut best, &mut Budget::new(5., 250_000, 17)).unwrap();
+                assert_eq!(best.map(|(cost, _)| cost), reference.map(|(cost, _)| cost));
+            }
+        }
+    }
+
+    #[cfg(feature = "vehicle-crew-search")]
+    #[test]
+    fn joint_search_respects_construction_and_budget_limits() {
+        let (p, warm) = paired_pieces();
+        let mut construct = Budget::new(5., 50_000, 17).construction();
+        assert!(solve(&p, None, &mut construct).unwrap().is_none());
+        let invalid = Solution {
+            routes: Vec::new(),
+            duties: Vec::new(),
+        };
+        assert!(solve(&p, Some(&invalid), &mut Budget::new(0., 0, 17)).is_err());
+        let cancellation = crate::budget::Cancellation::default();
+        cancellation.cancel();
+        for mut budget in [
+            Budget::new(5., 1, 17),
+            Budget::new(0., 50_000, 17),
+            Budget::new(5., 50_000, 17).with_cancellation(cancellation),
+        ] {
+            let solution = solve(&p, Some(&warm), &mut budget).unwrap().unwrap();
+            assert_eq!(check(&p, &solution), Ok(4.));
+            assert!(budget.stopped());
+            assert!(budget.moves() <= 1);
+        }
     }
 
     #[test]

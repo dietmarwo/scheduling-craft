@@ -2,6 +2,9 @@
 use crate::Budget;
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "surgery-search")]
+mod search;
+
 const EPS: f64 = 1e-7;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -568,6 +571,11 @@ pub fn solve(
                 break;
             }
         }
+    }
+    // Run after the unchanged baseline so the search cannot consume its budget.
+    #[cfg(feature = "surgery-search")]
+    if !budget.construct_only() {
+        search::improve(p, &choices, &mut best, budget);
     }
     Ok(best.map(|(_, solution)| solution))
 }

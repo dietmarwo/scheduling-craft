@@ -1,6 +1,10 @@
 use crate::Budget;
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "quay-calls-search")]
+#[path = "quay_calls/search.rs"]
+mod search;
+
 const TOLERANCE: f64 = 1e-8;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -609,6 +613,10 @@ pub fn solve(
             break;
         }
         iteration += 1;
+    }
+    #[cfg(feature = "quay-calls-search")]
+    if !budget.construct_only() && !budget.stopped() {
+        search::improve(p, &mut incumbent, budget);
     }
     Ok(incumbent.map(|(_, s)| s))
 }

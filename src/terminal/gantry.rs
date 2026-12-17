@@ -1,5 +1,7 @@
 use crate::Budget;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "gantry-search")]
+mod search;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -474,6 +476,12 @@ pub fn solve(
                     }
                 }
             }
+        }
+    }
+    #[cfg(feature = "gantry-search")]
+    if !budget.construct_only() && !budget.stopped() {
+        if let Some(candidate) = search::improve(p, budget, score) {
+            best = Some(candidate);
         }
     }
     Ok(best)
