@@ -1,0 +1,827 @@
+use super::{
+    add_route, check, finish_cost, handling, random, Budget, Call, Occupation, Problem, Route,
+    Solution, Visit,
+};
+
+#[path = "linear.rs"]
+mod linear;
+use linear::{Row, Tableau};
+
+const GEOMETRY_EPS: f64 = 2e-9;
+const VALUE_EPS: f64 = 1e-7;
+const MAX_VISITS: usize = 40;
+const MAX_COLUMNS: usize = 230;
+const MAX_DEPTH: usize = 180;
+const TABLEAU_MEMORY_LIMIT: usize = 32 * 1024 * 1024;
+
+#[derive(Clone)]
+struct Expression {
+    terms: Vec<(usize, f64)>,
+    base: f64,
+}
+
+impl Expression {
+    fn value(&self, values: &[f64]) -> f64 {
+        self.base + self.terms.iter().map(|&(i, a)| a * values[i]).sum::<f64>()
+    }
+
+    fn minus(&self, other: &Self) -> Row {
+        let mut terms = self.terms.clone();
+        terms.extend(other.terms.iter().map(|&(i, a)| (i, -a)));
+        (terms, other.base - self.base)
+    }
+}
+
+struct Rectangle {
+    length: f64,
+    max_left: f64,
+    left: Expression,
+    right: Expression,
+    start: Expression,
+    end: Expression,
+    fixed: bool,
+}
+
+impl Rectangle {
+    fn new(
+        length: f64,
+        max_left: f64,
+        left: Expression,
+        start: Expression,
+        end: Expression,
+        fixed: bool,
+    ) -> Self {
+        let mut right = left.clone();
+        right.base += length;
+        Self {
+            length,
+            max_left,
+            left,
+            right,
+            start,
+            end,
+            fixed,
+        }
+    }
+
+    fn fixed(r: &Occupation) -> Self {
+        Self::new(
+            r.length,
+            r.position,
+            constant(r.position),
+            constant(r.start),
+            constant(r.end()),
+            true,
+        )
+    }
+}
+
+struct VisitVars {
+    port: usize,
+    rectangle: usize,
+    displacement: Option<usize>,
+}
+
+struct Leg {
+    weights: Vec<usize>,
+    ship: usize,
+    leg: usize,
+}
+
+fn constant(base: f64) -> Expression {
+    Expression {
+        base,
+        terms: Vec::new(),
+    }
+}
+
+#[derive(Default)]
+struct Model {
+    columns: Vec<f64>,
+    rows: Vec<Row>,
+    base: f64,
+    rectangles: Vec<Vec<Rectangle>>,
+    visits: Vec<Vec<VisitVars>>,
+    legs: Vec<Leg>,
+}
+
+impl Model {
+    fn var(&mut self) -> usize {
+        self.columns.push(0.);
+        self.columns.len() - 1
+    }
+
+    fn cost(&mut self, expression: &Expression, weight: f64) {
+        self.base += expression.base * weight;
+        for &(i, coefficient) in &expression.terms {
+            self.columns[i] -= coefficient * weight;
+        }
+    }
+
+    fn penalty(&mut self, end: &Expression, threshold: f64, weight: f64) {
+        if weight > 0. {
+            let slack = self.var();
+            self.rows.push(end.minus(&Expression {
+                terms: vec![(slack, 1.)],
+                base: threshold,
+            }));
+            self.columns[slack] = -weight;
+        }
+    }
+
+    fn build(problem: &Problem, budget: &Budget) -> Option<Self> {
+        let mut model = Self {
+            rectangles: problem
+                .ports
+                .iter()
+                .map(|p| p.fixed.iter().map(Rectangle::fixed).collect())
+                .collect(),
+            ..Self::default()
+        };
+        for (ship_index, ship) in problem.ships.iter().enumerate() {
+            let mut route = Vec::new();
+            let mut previous_end: Option<Expression> = None;
+            for (index, call) in ship.calls.iter().enumerate() {
+                if budget.interrupted() || model.columns.len() >= MAX_COLUMNS {
+                    return None;
+                }
+                let rightmost = problem.ports[call.port].length - ship.length;
+                let position = model.var();
+                let left = Expression {
+                    terms: vec![(position, 1.)],
+                    base: 0.,
+                };
+                model.rows.push((vec![(position, 1.)], rightmost));
+                let start = Expression {
+                    terms: vec![(model.var(), 1.)],
+                    base: call.earliest,
+                };
+                let mut duration = constant(call.minimum_handling);
+                let slope = call.minimum_handling * problem.position_factor;
+                let displacement = (slope > 0.).then(|| model.var());
+                if let Some(displacement) = displacement {
+                    duration.terms.push((displacement, slope));
+                    model.rows.push((
+                        vec![(position, 1.), (displacement, -1.)],
+                        call.ideal_position,
+                    ));
+                    model.rows.push((
+                        vec![(position, -1.), (displacement, -1.)],
+                        -call.ideal_position,
+                    ));
+                    let max_dist = call
+                        .ideal_position
+                        .max((rightmost - call.ideal_position).abs());
+                    model.rows.push((vec![(displacement, 1.)], max_dist));
+                }
+                let mut end = start.clone();
+                end.terms.extend_from_slice(&duration.terms);
+                end.base += duration.base;
+                model.cost(&duration, problem.handling_weight);
+                model.penalty(&end, call.expected_finish, problem.delay_weight);
+                model.penalty(&end, call.latest_finish, problem.late_weight);
+                if let Some(mut arrival) = previous_end {
+                    let options = &ship.sailing[index - 1];
+                    if options.len() > MAX_COLUMNS.saturating_sub(model.columns.len()) {
+                        return None;
+                    }
+                    let reference = options[0];
+                    let mut fuel = constant(reference.cost);
+                    arrival.base += reference.duration;
+                    let mut weights = Vec::new();
+                    for option in &options[1..] {
+                        let variable = model.var();
+                        weights.push(variable);
+                        fuel.terms.push((variable, option.cost - reference.cost));
+                        arrival
+                            .terms
+                            .push((variable, option.duration - reference.duration));
+                    }
+                    if !weights.is_empty() {
+                        model
+                            .rows
+                            .push((weights.iter().map(|&i| (i, 1.)).collect(), 1.));
+                        model.legs.push(Leg {
+                            weights,
+                            ship: ship_index,
+                            leg: index - 1,
+                        });
+                    }
+                    let waiting = arrival.minus(&start);
+                    model.cost(
+                        &Expression {
+                            terms: waiting.0.iter().map(|&(i, a)| (i, -a)).collect(),
+                            base: waiting.1,
+                        },
+                        problem.waiting_weight,
+                    );
+                    model.rows.push(waiting);
+                    model.cost(&fuel, 1.);
+                }
+                let port = &mut model.rectangles[call.port];
+                route.push(VisitVars {
+                    port: call.port,
+                    rectangle: port.len(),
+                    displacement,
+                });
+                port.push(Rectangle::new(
+                    ship.length,
+                    rightmost,
+                    left,
+                    start,
+                    end.clone(),
+                    false,
+                ));
+                previous_end = Some(end);
+            }
+            model.visits.push(route);
+        }
+        // Avoid numerically extreme tableaux. The original constructor/search
+        // remains available for inputs outside this relaxation's range.
+        let acceptable = |x: f64| x.is_finite() && x.abs() <= 1e8;
+        (model.columns.len() <= MAX_COLUMNS
+            && acceptable(model.base)
+            && model.columns.iter().all(|&x| acceptable(x))
+            && model
+                .rows
+                .iter()
+                .all(|(terms, b)| acceptable(*b) && terms.iter().all(|&(_, a)| acceptable(a))))
+        .then_some(model)
+    }
+
+    fn overlap(&self, values: &[f64]) -> Option<Vec<Row>> {
+        let mut conflict = None;
+        let mut worst = 0.;
+        for rectangles in &self.rectangles {
+            let coordinates: Vec<_> = rectangles
+                .iter()
+                .map(|r| {
+                    [
+                        r.left.value(values),
+                        r.right.value(values),
+                        r.start.value(values),
+                        r.end.value(values),
+                    ]
+                })
+                .collect();
+            for (i, a) in rectangles.iter().enumerate() {
+                for (j, b) in rectangles.iter().enumerate().skip(i + 1) {
+                    if a.fixed && b.fixed {
+                        continue;
+                    }
+                    let [ax, ar, at, ae] = coordinates[i];
+                    let [bx, br, bt, be] = coordinates[j];
+                    let gaps = [ar - bx, br - ax, ae - bt, be - at];
+                    if gaps.iter().any(|g| *g <= GEOMETRY_EPS) {
+                        continue;
+                    }
+                    let possible = [
+                        a.right.base <= b.max_left + GEOMETRY_EPS,
+                        b.right.base <= a.max_left + GEOMETRY_EPS,
+                        !b.fixed || a.end.base <= b.start.base + GEOMETRY_EPS,
+                        !a.fixed || b.end.base <= a.start.base + GEOMETRY_EPS,
+                    ];
+                    let severity = gaps[2].min(gaps[3])
+                        * if possible[0] || possible[1] {
+                            gaps[0].min(gaps[1]) / a.length.min(b.length)
+                        } else {
+                            2.
+                        };
+                    if severity > worst {
+                        conflict = Some((a, b, gaps, possible));
+                        worst = severity;
+                    }
+                }
+            }
+        }
+        let (a, b, gaps, possible) = conflict?;
+        let axes = [
+            (&a.right, &b.left),
+            (&b.right, &a.left),
+            (&a.end, &b.start),
+            (&b.end, &a.start),
+        ];
+        let mut orientations: Vec<_> = axes
+            .into_iter()
+            .zip(gaps)
+            .zip(possible)
+            .filter(|(_, feasible)| *feasible)
+            .map(|(((from, to), gap), _)| (gap, from.minus(to)))
+            .collect();
+        orientations.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Some(orientations.into_iter().map(|(_, row)| row).collect())
+    }
+
+    fn sailing(&self, values: &[f64]) -> (Option<Vec<Row>>, Vec<Vec<usize>>) {
+        let mut speeds: Vec<_> = self.visits.iter().map(|r| vec![0; r.len() - 1]).collect();
+        let mut fractional = None;
+        let mut most_fractional = GEOMETRY_EPS;
+        for leg in &self.legs {
+            let reference = 1. - leg.weights.iter().map(|&v| values[v]).sum::<f64>();
+            let options = std::iter::once((0, reference)).chain(
+                leg.weights
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &v)| (i + 1, values[v])),
+            );
+            for (speed, weight) in options {
+                if weight >= 1. - GEOMETRY_EPS {
+                    speeds[leg.ship][leg.leg] = speed;
+                    break;
+                }
+                let fraction = weight.min(1. - weight);
+                if fraction > most_fractional {
+                    fractional = Some((leg, speed, weight));
+                    most_fractional = fraction;
+                }
+            }
+        }
+        let branch = fractional.map(|(leg, speed, weight)| {
+            let (terms, bound) = if speed == 0 {
+                (leg.weights.iter().map(|&v| (v, -1.)).collect(), -1.)
+            } else {
+                (vec![(leg.weights[speed - 1], 1.)], 0.)
+            };
+            let complement = (terms.iter().map(|&(i, a)| (i, -a)).collect(), -1. - bound);
+            let exclusion = (terms, bound);
+            if weight > 0.5 {
+                vec![complement, exclusion]
+            } else {
+                vec![exclusion, complement]
+            }
+        });
+        (branch, speeds)
+    }
+
+    fn exact_durations(&self, problem: &Problem, values: &[f64]) -> Option<Vec<Row>> {
+        if problem.waiting_weight <= problem.handling_weight {
+            return None;
+        }
+        let mut branch = None;
+        let mut largest = GEOMETRY_EPS;
+        for (ship, vars) in problem.ships.iter().zip(&self.visits) {
+            for (&call, visit) in ship.calls.iter().zip(vars) {
+                let Some(displacement) = visit.displacement else {
+                    continue;
+                };
+                let rect = &self.rectangles[visit.port][visit.rectangle];
+                let left = rect.left.value(values);
+                let slack = rect.end.value(values)
+                    - rect.start.value(values)
+                    - handling(problem, call, left);
+                if slack > largest {
+                    branch = Some((rect, call, left, displacement));
+                    largest = slack;
+                }
+            }
+        }
+        let (rect, Call { ideal_position, .. }, left, displacement) = branch?;
+        let position = rect.left.terms[0].0;
+        let mut rows = vec![
+            (vec![(displacement, 1.), (position, 1.)], ideal_position),
+            (vec![(displacement, 1.), (position, -1.)], -ideal_position),
+        ];
+        if left > ideal_position {
+            rows.reverse();
+        }
+        Some(rows)
+    }
+
+    fn decode(&self, problem: &Problem, values: &[f64], speeds: Vec<Vec<usize>>) -> Solution {
+        let routes = self
+            .visits
+            .iter()
+            .zip(&problem.ships)
+            .zip(speeds)
+            .map(|((route, ship), speeds)| {
+                let visits = route
+                    .iter()
+                    .map(|v| {
+                        let rect = &self.rectangles[v.port][v.rectangle];
+                        Visit {
+                            position: rect
+                                .left
+                                .value(values)
+                                .clamp(0., problem.ports[v.port].length - ship.length),
+                            start: rect.start.value(values),
+                        }
+                    })
+                    .collect();
+                Route { visits, speeds }
+            })
+            .collect();
+        Solution { routes }
+    }
+
+    fn cutoff(&self, incumbent: &Option<(f64, Solution)>) -> f64 {
+        incumbent
+            .as_ref()
+            .map_or(f64::NEG_INFINITY, |(best, _)| self.base - best + VALUE_EPS)
+    }
+
+    fn branches(
+        &self,
+        problem: &Problem,
+        tableau: &Tableau,
+        incumbent: &mut Option<(f64, Solution)>,
+        budget: &mut Budget,
+        record: bool,
+    ) -> Vec<Row> {
+        if tableau.bound() <= self.cutoff(incumbent) {
+            return Vec::new();
+        }
+        let values = tableau.values();
+        if let Some(branches) = self.overlap(&values) {
+            return branches;
+        }
+        let (branches, speeds) = self.sailing(&values);
+        if let Some(branches) = branches {
+            return branches;
+        }
+        let candidate = self.decode(problem, &values, speeds);
+        if let Ok(value) = check(problem, &candidate) {
+            if incumbent
+                .as_ref()
+                .is_none_or(|(best, _)| value < *best - VALUE_EPS)
+            {
+                if record {
+                    budget.record(value);
+                }
+                *incumbent = Some((value, candidate));
+            }
+        }
+        self.exact_durations(problem, &values).unwrap_or_default()
+    }
+
+    fn visit(
+        &self,
+        problem: &Problem,
+        root: Tableau,
+        incumbent: &mut Option<(f64, Solution)>,
+        budget: &mut Budget,
+        node_limit: u64,
+    ) {
+        let record = node_limit == u64::MAX;
+        let stop = budget.moves().saturating_add(node_limit);
+        let depth_limit = MAX_DEPTH.min(TABLEAU_MEMORY_LIMIT / root.memory_at_depth(MAX_DEPTH));
+        let branches = self.branches(problem, &root, incumbent, budget, record);
+        let mut pending = vec![(root, branches.into_iter())];
+        while let Some((tableau, branches)) = pending.last_mut() {
+            let Some(row) = branches.next() else {
+                pending.pop();
+                continue;
+            };
+            if budget.moves() >= stop || !budget.tick() {
+                break;
+            }
+            let mut child = tableau.clone();
+            if child
+                .constrain(&row, self.cutoff(incumbent), budget)
+                .is_some()
+            {
+                let branches = self.branches(problem, &child, incumbent, budget, record);
+                if !branches.is_empty() && pending.len() < depth_limit {
+                    pending.push((child, branches.into_iter()));
+                }
+            }
+        }
+    }
+}
+
+fn improve_relaxation(
+    problem: &Problem,
+    incumbent: &mut Option<(f64, Solution)>,
+    budget: &mut Budget,
+    node_limit: u64,
+) {
+    if !budget.tick() {
+        return;
+    }
+    let Some(mut model) = Model::build(problem, budget) else {
+        return;
+    };
+    if let Some(tableau) = Tableau::new(std::mem::take(&mut model.rows), &model.columns, budget) {
+        model.visit(problem, tableau, incumbent, budget, node_limit);
+    }
+}
+
+fn improve_neighborhoods(
+    problem: &Problem,
+    incumbent: &mut Option<(f64, Solution)>,
+    budget: &mut Budget,
+) {
+    let mut state = budget.seed();
+    let n = problem.ships.len();
+    for attempt in 0..3 * n {
+        if budget.stopped() {
+            break;
+        }
+        let Some((best, solution)) = incumbent.as_ref() else {
+            break;
+        };
+        let mut order: Vec<_> = (0..n).collect();
+        let anchor = if attempt % 3 == 0 {
+            order
+                .iter()
+                .copied()
+                .max_by(|&i, &j| {
+                    let penalty = |i: usize| {
+                        problem.ships[i]
+                            .calls
+                            .iter()
+                            .zip(&solution.routes[i].visits)
+                            .map(|(&c, v)| {
+                                finish_cost(problem, c, v.start + handling(problem, c, v.position))
+                            })
+                            .sum::<f64>()
+                    };
+                    penalty(i).total_cmp(&penalty(j))
+                })
+                .unwrap()
+        } else {
+            attempt % n
+        };
+        order.sort_by_cached_key(|&i| {
+            let mut separation = f64::INFINITY;
+            for (call, visit) in problem.ships[i]
+                .calls
+                .iter()
+                .zip(&solution.routes[i].visits)
+            {
+                for (other, occupied) in problem.ships[anchor]
+                    .calls
+                    .iter()
+                    .zip(&solution.routes[anchor].visits)
+                {
+                    if call.port == other.port {
+                        separation = separation.min((visit.start - occupied.start).abs());
+                    }
+                }
+            }
+            let noise = random(&mut state) % (1 + 8 * (attempt / n) as u64);
+            (i != anchor, (separation as u64).saturating_add(noise))
+        });
+        let width = if attempt < n { 3 } else { 4 };
+        let selected = &order[..width];
+        let mut occupancy: Vec<_> = problem
+            .ports
+            .iter()
+            .map(|p| {
+                let mut fixed = p.fixed.clone();
+                fixed.sort_by(|a, b| a.start.total_cmp(&b.start));
+                fixed
+            })
+            .collect();
+        for &i in &order[width..] {
+            add_route(
+                problem,
+                &problem.ships[i],
+                &solution.routes[i],
+                &mut occupancy,
+            );
+        }
+        let subproblem = Problem {
+            ports: problem
+                .ports
+                .iter()
+                .zip(occupancy)
+                .map(|(p, fixed)| super::Port {
+                    length: p.length,
+                    fixed,
+                })
+                .collect(),
+            ships: selected.iter().map(|&i| problem.ships[i].clone()).collect(),
+            position_factor: problem.position_factor,
+            waiting_weight: problem.waiting_weight,
+            handling_weight: problem.handling_weight,
+            delay_weight: problem.delay_weight,
+            late_weight: problem.late_weight,
+        };
+        let initial = Solution {
+            routes: selected
+                .iter()
+                .map(|&i| solution.routes[i].clone())
+                .collect(),
+        };
+        let Ok(initial_cost) = check(&subproblem, &initial) else {
+            continue;
+        };
+        let mut local = Some((initial_cost, initial));
+        improve_relaxation(&subproblem, &mut local, budget, 1_024);
+        let Some((score, better)) = local else {
+            continue;
+        };
+        if score < initial_cost - VALUE_EPS {
+            let mut candidate = solution.clone();
+            for (&i, route) in selected.iter().zip(better.routes) {
+                candidate.routes[i] = route;
+            }
+            if let Ok(value) = check(problem, &candidate) {
+                if value < *best - VALUE_EPS {
+                    budget.record(value);
+                    *incumbent = Some((value, candidate));
+                }
+            }
+        }
+    }
+}
+
+/// Dispatch a bounded search for instances small enough for a dense relaxation.
+pub(super) fn improve(
+    problem: &Problem,
+    incumbent: &mut Option<(f64, Solution)>,
+    budget: &mut Budget,
+) {
+    let calls = problem.ships.iter().map(|s| s.calls.len()).sum::<usize>();
+    let fixed = problem
+        .ports
+        .iter()
+        .map(|port| port.fixed.len())
+        .sum::<usize>();
+    if calls > MAX_VISITS || calls + fixed > 2 * MAX_VISITS || problem.ports.len() > 2 * MAX_VISITS
+    {
+        return;
+    }
+    let alternative_speeds = problem
+        .ships
+        .iter()
+        .flat_map(|ship| &ship.sailing)
+        .map(|leg| leg.len() - 1)
+        .sum::<usize>();
+    if alternative_speeds > MAX_COLUMNS {
+        return;
+    }
+    if calls >= 16 && problem.ships.len() >= 5 {
+        improve_neighborhoods(problem, incumbent, budget);
+    }
+    improve_relaxation(problem, incumbent, budget, u64::MAX);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terminal::quay_calls::{solve, Port, SailOption, Ship};
+    use crate::Cancellation;
+
+    fn call(port: usize, earliest: f64, expected_finish: f64) -> Call {
+        Call {
+            port,
+            ideal_position: 0.,
+            minimum_handling: 1.,
+            earliest,
+            expected_finish,
+            latest_finish: 100.,
+        }
+    }
+
+    fn cargo(calls: Vec<Call>, sailing: Vec<Vec<SailOption>>) -> Ship {
+        Ship {
+            length: 2.,
+            calls,
+            sailing,
+        }
+    }
+
+    fn travel(duration: f64) -> SailOption {
+        SailOption { duration, cost: 0. }
+    }
+
+    fn instance(ships: Vec<Ship>) -> Problem {
+        Problem {
+            ports: vec![
+                Port {
+                    length: 2.,
+                    fixed: vec![]
+                };
+                2
+            ],
+            ships,
+            position_factor: 0.25,
+            waiting_weight: 2.,
+            handling_weight: 2.,
+            delay_weight: 3.,
+            late_weight: 5.,
+        }
+    }
+
+    #[test]
+    fn first_berthing_start_can_move_later_to_remove_waiting() {
+        let problem = instance(vec![cargo(
+            vec![call(0, 0., 100.), call(1, 10., 100.)],
+            vec![vec![travel(0.)]],
+        )]);
+        let initial = solve(&problem, None, &mut Budget::new(1., 100, 41).construction())
+            .unwrap()
+            .unwrap();
+        assert_eq!(check(&problem, &initial).unwrap(), 22.);
+        let mut budget = Budget::new(2., 10_000, 41);
+        let improved = solve(&problem, Some(&initial), &mut budget)
+            .unwrap()
+            .unwrap();
+        assert_eq!(check(&problem, &improved).unwrap(), 4.);
+        assert_eq!(improved.routes[0].visits[0].start, 9.);
+
+        let mut repeat = Budget::new(2., 10_000, 41);
+        let again = solve(&problem, Some(&initial), &mut repeat)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(improved).unwrap(),
+            serde_json::to_value(again).unwrap()
+        );
+        assert_eq!(budget.trace_hash(), repeat.trace_hash());
+        assert_eq!(budget.moves(), repeat.moves());
+
+        let cancellation = Cancellation::default();
+        cancellation.cancel();
+        for mut limited in [
+            Budget::new(0., 1_000, 41),
+            Budget::new(2., 0, 41),
+            Budget::new(2., 1_000, 41).with_cancellation(cancellation),
+        ] {
+            let kept = solve(&problem, Some(&initial), &mut limited)
+                .unwrap()
+                .unwrap();
+            assert_eq!(limited.moves(), 0);
+            assert_eq!(check(&problem, &kept).unwrap(), 22.);
+        }
+        let mut invalid = initial;
+        invalid.routes[0].speeds[0] = 999;
+        assert!(solve(&problem, Some(&invalid), &mut Budget::new(2., 1_000, 41)).is_err());
+    }
+
+    #[test]
+    fn sailing_choices_are_integral_and_fully_reoptimized() {
+        let problem = instance(vec![cargo(
+            vec![call(0, 0., 1.), call(1, 3., 4.)],
+            vec![vec![travel(1.), travel(3.)]],
+        )]);
+        // The convex relaxation sails for two time units at zero fuel
+        // cost. Real options instead incur two waiting or three delay.
+        let mut incumbent = None;
+        improve(&problem, &mut incumbent, &mut Budget::new(2., 100, 41));
+        let (score, solution) = incumbent.unwrap();
+        assert_eq!(score, 6.);
+        assert_eq!(solution.routes[0].speeds, [0]);
+    }
+
+    #[test]
+    fn waiting_weight_can_make_a_nonideal_position_optimal() {
+        let mut first = call(0, 0., 1.);
+        first.latest_finish = 1.;
+        let mut problem = instance(vec![cargo(
+            vec![first, call(1, 0., 100.), call(0, 4., 100.)],
+            vec![vec![travel(0.)], vec![travel(0.)]],
+        )]);
+        problem.ports[1] = Port {
+            length: 4.,
+            fixed: vec![Occupation {
+                position: 3.,
+                length: 1.,
+                start: 0.,
+                duration: 100.,
+            }],
+        };
+        problem.position_factor = 0.5;
+        problem.waiting_weight = 10.;
+        problem.handling_weight = 1.;
+        problem.late_weight = 20.;
+        let mut incumbent = None;
+        improve(&problem, &mut incumbent, &mut Budget::new(2., 100, 41));
+        // Extending real handling at the second call replaces half a unit
+        // of waiting. The fixed rectangle rules out extending it further.
+        let (score, solution) = incumbent.unwrap();
+        assert_eq!(score, 18.5);
+        assert_eq!(solution.routes[0].visits[1].position, 1.);
+    }
+
+    #[test]
+    fn disjunctions_cover_fractional_berths_and_fixed_blockers() {
+        let mut problem = instance(vec![
+            cargo(vec![call(0, 0., 2.)], vec![]),
+            cargo(
+                vec![Call {
+                    ideal_position: 2.5,
+                    ..call(0, 0., 2.)
+                }],
+                vec![],
+            ),
+        ]);
+        problem.ports[0] = Port {
+            length: 4.5,
+            fixed: vec![Occupation {
+                position: 0.,
+                length: 4.5,
+                start: 0.,
+                duration: 1.,
+            }],
+        };
+        let mut incumbent = None;
+        improve(&problem, &mut incumbent, &mut Budget::new(2., 100, 41));
+        let (score, solution) = incumbent.unwrap();
+        assert_eq!(score, 4.);
+        assert_eq!(solution.routes[0].visits[0].start, 1.);
+        assert_eq!(solution.routes[1].visits[0].start, 1.);
+        assert_eq!(solution.routes[1].visits[0].position, 2.5);
+    }
+}
