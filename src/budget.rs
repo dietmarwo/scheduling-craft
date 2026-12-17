@@ -110,6 +110,18 @@ impl Budget {
     pub(crate) fn remaining_moves(&self) -> u64 {
         self.limit.saturating_sub(self.moves)
     }
+    /// Run optional work with at most `1/share` of the remaining time and
+    /// moves. Its moves stay charged; the caller's limits are restored.
+    #[cfg(feature = "quay-calls-search")]
+    pub(crate) fn within_share<T>(&mut self, share: u32, work: impl FnOnce(&mut Self) -> T) -> T {
+        let (seconds, limit) = (self.seconds, self.limit);
+        self.seconds = self.elapsed() + self.remaining() / f64::from(share.max(1));
+        self.limit = self.moves + self.limit.saturating_sub(self.moves) / u64::from(share.max(1));
+        let result = work(self);
+        self.seconds = seconds;
+        self.limit = limit;
+        result
+    }
     pub fn tick(&mut self) -> bool {
         if self.stopped() {
             return false;
@@ -192,5 +204,25 @@ mod small_ticks {
         assert!(!live.tick_small(&mut remaining));
         assert_eq!(live.moves(), 1);
         assert!(!Budget::new(0.0, 100, 41).tick_small(&mut 0));
+    }
+
+    #[cfg(feature = "quay-calls-search")]
+    #[test]
+    fn shares_cap_optional_work_and_restore_limits() {
+        let mut budget = Budget::new(5.0, 100, 41);
+        assert!(budget.tick());
+        let spent = budget.within_share(8, |inner| {
+            assert!(inner.remaining() <= 5.0 / 8.0);
+            let mut spent = 0;
+            while inner.tick() {
+                spent += 1;
+            }
+            spent
+        });
+        assert_eq!(spent, 99 / 8);
+        assert_eq!(budget.moves(), 1 + 99 / 8);
+        assert!(budget.remaining() > 4.0);
+        assert!(budget.tick());
+        assert_eq!(budget.stop_reason(), "completed");
     }
 }

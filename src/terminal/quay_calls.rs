@@ -694,21 +694,26 @@ pub fn solve(
                             .any(|(a, b)| a.position != b.position || a.start != b.start)
                 })
             });
-            for candidate in std::iter::once(first).chain(second) {
-                if budget.stopped() {
-                    break;
+            // Dense refinement charges few moves for its work. Cap both starts
+            // at an eighth of the remaining time and moves so that short limits
+            // keep most of the default search.
+            budget.within_share(8, |budget| {
+                for candidate in std::iter::once(first).chain(second) {
+                    if budget.stopped() {
+                        break;
+                    }
+                    let (score, route) = search::polish_start(p, candidate, budget);
+                    if incumbent
+                        .as_ref()
+                        .is_none_or(|(best, _)| score < *best - 1e-7)
+                    {
+                        budget.record(score);
+                        incumbent = Some((score, route));
+                        adaptation = 0;
+                        last_improvement = iteration;
+                    }
                 }
-                let (score, route) = search::polish_start(p, candidate, budget);
-                if incumbent
-                    .as_ref()
-                    .is_none_or(|(best, _)| score < *best - 1e-7)
-                {
-                    budget.record(score);
-                    incumbent = Some((score, route));
-                    adaptation = 0;
-                    last_improvement = iteration;
-                }
-            }
+            });
         }
         if (budget.construct_only() && iteration > 0)
             || incumbent.as_ref().is_some_and(|(best, _)| *best == 0.)
