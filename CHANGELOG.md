@@ -11,6 +11,7 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 
 - Crew rostering has an opt-in native search under `crew-roster-search`.
 - Cyclic berth scheduling has an opt-in native search under `cyclic-berth-search`.
+- Gantry scheduling has an opt-in native search under `gantry-search`.
 ## [0.1.1] - 2026-12-16
 
 ### Added

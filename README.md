@@ -174,6 +174,10 @@ Build legal monthly rosters per crew member and combine them under pairing deman
 
 Combine berth assignments with cyclic timing and crane-capacity checks. Yard assignment prices give a bound before the exact yard assignment is known. The search covers up to 16 vessels, 16 berths, 128 periods and 128 yard blocks within its work budget.
 
+### Gantry scheduling · `gantry-search`
+
+Branch on crane service events. Check the travel and separation of the two cranes, bound the unfinished work and memoize partial schedules. The specialized search handles end slots up to 64 and up to 16 jobs per side. Larger inputs retain the existing search.
+
 ## Optional comparisons and development
 
 Install `.[cp]` for the OR-Tools job shop comparison and the [flexible-shop CP-SAT control](docs/flexible_cp.md) (`scheduling_craft.flexible_cp`), or `.[mip]` for HiGHS duty selection and SciPy dispatch. The [single-machine tardiness beam](docs/compact_tardiness.md#experimental-single-machine-search) (`scheduling_craft.tardiness_beam`) is native and needs no extra. The LP-IP-craft comparison needs a separate build exposing its partition API. These controls are explicit calls. [Method notes and boundaries](docs/reference-mapping.md) describe what each control tests.
