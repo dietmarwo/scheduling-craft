@@ -1,6 +1,9 @@
 use crate::Budget;
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "cyclic-berth-search")]
+mod search;
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Problem {
@@ -355,6 +358,14 @@ fn assign_yard(
     placements: &[Placement],
     budget: &mut Budget,
 ) -> Option<Vec<Vec<usize>>> {
+    minimum_yard(p, placements, budget).map(|(yard, _)| yard)
+}
+
+fn minimum_yard(
+    p: &Problem,
+    placements: &[Placement],
+    budget: &mut Budget,
+) -> Option<(Vec<Vec<usize>>, Vec<f64>)> {
     let mut vessels = Vec::new();
     let mut costs = Vec::new();
     let m = p.loading_distances.len();
@@ -427,7 +438,7 @@ fn assign_yard(
             result[vessels[i - 1]].push(j - 1);
         }
     }
-    Some(result)
+    Some((result, col_potential))
 }
 
 fn random(state: &mut u64) -> u64 {
@@ -606,6 +617,12 @@ pub fn solve(
         if let Some(i) = trouble {
             let position = order.iter().position(|&j| i == j).unwrap();
             order[..=position].rotate_right(1);
+        }
+    }
+    #[cfg(feature = "cyclic-berth-search")]
+    if !budget.construct_only() && !budget.stopped() {
+        if let Some(best) = incumbent.as_mut() {
+            search::improve(p, best, budget)?;
         }
     }
     Ok(incumbent.map(|(_, s)| s))

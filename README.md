@@ -170,6 +170,10 @@ Enumerate feasible flight assignments, discard dominated load profiles and branc
 
 Build legal monthly rosters per crew member and combine them under pairing demand limits. Remaining crew availability and achievable coverage bound the search. The master is limited to 64 crew, 64 positive-demand pairings and 131,072 roster choices. A prefix that fails a reserve rule can still be extended.
 
+### Cyclic berth scheduling · `cyclic-berth-search`
+
+Combine berth assignments with cyclic timing and crane-capacity checks. Yard assignment prices give a bound before the exact yard assignment is known. The search covers up to 16 vessels, 16 berths, 128 periods and 128 yard blocks within its work budget.
+
 ## Optional comparisons and development
 
 Install `.[cp]` for the OR-Tools job shop comparison and the [flexible-shop CP-SAT control](docs/flexible_cp.md) (`scheduling_craft.flexible_cp`), or `.[mip]` for HiGHS duty selection and SciPy dispatch. The [single-machine tardiness beam](docs/compact_tardiness.md#experimental-single-machine-search) (`scheduling_craft.tardiness_beam`) is native and needs no extra. The LP-IP-craft comparison needs a separate build exposing its partition API. These controls are explicit calls. [Method notes and boundaries](docs/reference-mapping.md) describe what each control tests.
