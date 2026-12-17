@@ -2,6 +2,9 @@
 use crate::Budget;
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "crew-roster-search")]
+mod search;
+
 const DAY: u32 = 24 * 60;
 const WEEK: u32 = 7 * DAY;
 
@@ -431,6 +434,9 @@ pub fn solve(
         rosters: vec![Vec::new(); p.crew.len()],
     });
     if initial.is_none() && p.crew.iter().any(|c| !legal(p, c, &[])) {
+        #[cfg(feature = "crew-roster-search")]
+        return search::improve(p, None, budget);
+        #[cfg(not(feature = "crew-roster-search"))]
         return Ok(None);
     }
     let mut counts = vec![0; p.pairings.len()];
@@ -549,6 +555,9 @@ pub fn solve(
         }
         repair = true;
     }
+    #[cfg(feature = "crew-roster-search")]
+    return search::improve(p, Some(answer), budget);
+    #[cfg(not(feature = "crew-roster-search"))]
     Ok(Some(answer))
 }
 
@@ -618,6 +627,89 @@ mod tests {
         let mut budget = Budget::new(1.0, 200, 42);
         let repaired = solve(&p, None, &mut budget).unwrap().unwrap();
         assert_eq!(repaired.rosters, vec![vec![], vec![0]]);
+    }
+
+    #[cfg(feature = "crew-roster-search")]
+    #[test]
+    fn searches_beyond_one_exchange_and_retains_checked_incumbents() {
+        let mut p = problem();
+        let pairing = p.pairings[0].clone();
+        p.pairings = [300, 250, 200]
+            .into_iter()
+            .enumerate()
+            .map(|(aircraft, uncovered_minutes)| Pairing {
+                uncovered_minutes,
+                aircraft,
+                required_visa: None,
+                ..pairing.clone()
+            })
+            .collect();
+        let crew = p.crew[0].clone();
+        p.crew = [vec![0, 2], vec![0, 1], vec![1]]
+            .into_iter()
+            .map(|qualifications| CrewMember {
+                qualifications,
+                ..crew.clone()
+            })
+            .collect();
+
+        let mut construction = Budget::new(1.0, 1000, 41).construction();
+        let warm = solve(&p, None, &mut construction).unwrap().unwrap();
+        assert_eq!(warm.rosters, vec![vec![0], vec![1], vec![]]);
+        assert_eq!(check(&p, &warm), Ok(200.0));
+
+        let mut first_budget = Budget::new(1.0, 1000, 41);
+        let mut second_budget = Budget::new(1.0, 1000, 41);
+        let first = solve(&p, Some(&warm), &mut first_budget).unwrap().unwrap();
+        let second = solve(&p, Some(&warm), &mut second_budget).unwrap().unwrap();
+        assert_eq!(check(&p, &first), Ok(0.0));
+        assert_eq!(first.rosters, vec![vec![2], vec![0], vec![1]]);
+        assert_eq!(first.rosters, second.rosters);
+        assert_eq!(first_budget.moves(), second_budget.moves());
+        assert_eq!(first_budget.trace_hash(), second_budget.trace_hash());
+
+        let cancellation = crate::Cancellation::default();
+        cancellation.cancel();
+        let mut cancelled = Budget::new(1.0, 1000, 41).with_cancellation(cancellation);
+        let mut capped = Budget::new(1.0, 1, 41);
+        let mut expired = Budget::new(0.0, 1000, 41);
+        for budget in [&mut cancelled, &mut capped, &mut expired] {
+            let incumbent = solve(&p, Some(&warm), budget).unwrap().unwrap();
+            assert_eq!(incumbent.rosters, warm.rosters);
+        }
+        assert_eq!(cancelled.stop_reason(), "cancelled");
+        assert_eq!(capped.moves(), 1);
+        assert_eq!(expired.moves(), 0);
+    }
+
+    #[cfg(feature = "crew-roster-search")]
+    #[test]
+    fn keeps_zero_penalty_pairings_that_enable_other_assignments() {
+        let mut p = problem();
+        let reserve = DAY + 9 * 60;
+        p.crew.truncate(1);
+        p.crew[0].fixed_activities.push(Activity {
+            start: reserve,
+            end: reserve + 60,
+            kind: ActivityKind::Reserve,
+            flight_minutes: 0,
+        });
+        p.pairings[0].departure = 2 * DAY + 7 * 60;
+        p.pairings[0].arrival = 2 * DAY + 9 * 60;
+        p.pairings[0].demand = 2;
+        p.pairings.push(Pairing {
+            departure: DAY + 13 * 60,
+            arrival: DAY + 15 * 60,
+            uncovered_minutes: 0,
+            demand: 1,
+            ..p.pairings[0].clone()
+        });
+        assert!(!legal(&p, &p.crew[0], &[0]));
+        assert!(legal(&p, &p.crew[0], &[1, 0]));
+        let mut budget = Budget::new(1.0, 1000, 41);
+        let answer = solve(&p, None, &mut budget).unwrap().unwrap();
+        assert_eq!(answer.rosters, vec![vec![1, 0]]);
+        assert_eq!(check(&p, &answer), Ok(120.0));
     }
 
     #[test]

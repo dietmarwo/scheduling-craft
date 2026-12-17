@@ -5,6 +5,11 @@ All notable changes to scheduling-craft are listed here. The format follows
 versions of the Python package; the Rust crate carries the matching SemVer
 version (`0.1.0a4` = `0.1.0-alpha.4`).
 
+## [Unreleased]
+
+### Added
+
+- Crew rostering has an opt-in native search under `crew-roster-search`.
 ## [0.1.1] - 2026-12-16
 
 ### Added
