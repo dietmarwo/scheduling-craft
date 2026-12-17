@@ -12,6 +12,10 @@ mod polish;
 const GEOMETRY_EPS: f64 = 2e-9;
 const VALUE_EPS: f64 = 1e-7;
 const MAX_VISITS: usize = 40;
+/// The cold-start portfolio runs only when this much work fits in
+/// `1/PORTFOLIO_SHARE` of the remaining moves and time.
+pub(super) const PORTFOLIO_WORK: u64 = 4096;
+pub(super) const PORTFOLIO_SHARE: u64 = 8;
 const MAX_COLUMNS: usize = 230;
 const MAX_DEPTH: usize = 180;
 const TABLEAU_MEMORY_LIMIT: usize = 32 * 1024 * 1024;

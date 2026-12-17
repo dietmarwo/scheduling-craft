@@ -557,7 +557,11 @@ pub fn solve(
     let mut incumbent = initial
         .map(|s| check(p, s).map(|v| (v, s.clone())))
         .transpose()?;
-    let cold = cfg!(feature = "quay-calls-search") && initial.is_none() && !budget.construct_only();
+    // Cold starts may try a portfolio of alternative geometries (iterations 2 to 5).
+    #[cfg(feature = "quay-calls-search")]
+    let mut portfolio = initial.is_none() && !budget.construct_only();
+    #[cfg(not(feature = "quay-calls-search"))]
+    let portfolio = false;
     let n = p.ships.len();
     let mut state = budget.seed();
     let mut iteration = 0;
@@ -576,7 +580,17 @@ pub fn solve(
             })
             .collect();
         let previous = incumbent.as_ref();
-        let diversify = cold && (2..6).contains(&iteration);
+        // Keep the default trajectory unless the portfolio's work cap fits in a
+        // small share of the remaining moves and time.
+        #[cfg(feature = "quay-calls-search")]
+        if portfolio && iteration == 2 {
+            portfolio = budget.share_fits(
+                search::PORTFOLIO_WORK,
+                search::PORTFOLIO_SHARE,
+                search::PORTFOLIO_SHARE,
+            );
+        }
+        let diversify = portfolio && (2..6).contains(&iteration);
         let sailing_bias = if diversify {
             [0., 0., 1., -0.25, 2., -1.][iteration]
         } else {
@@ -695,9 +709,8 @@ pub fn solve(
                 })
             });
             // Dense refinement charges few moves for its work. Cap both starts
-            // at an eighth of the remaining time and moves so that short limits
-            // keep most of the default search.
-            budget.within_share(8, |budget| {
+            // at a share of the remaining time and moves.
+            budget.within_share(search::PORTFOLIO_SHARE, |budget| {
                 for candidate in std::iter::once(first).chain(second) {
                     if budget.stopped() {
                         break;

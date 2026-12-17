@@ -7,6 +7,14 @@ use std::collections::HashSet;
 
 const MAX_VESSELS: usize = 16;
 const MAX_PROPOSALS: usize = 32_768;
+/// Each reopened group may spend this many moves.
+const REPAIR_GROUP_MOVES: u64 = 768;
+/// The joint repair runs only when its work cap fits in a quarter of the
+/// remaining moves and, at the cost per move so far, in a sixteenth of the
+/// remaining time. Repair moves cost more than construction moves. The
+/// repair is capped at a quarter of the remaining time and moves.
+const REPAIR_MOVE_SHARE: u64 = 4;
+const REPAIR_TIME_SHARE: u64 = 16;
 
 #[derive(Clone, Copy)]
 struct Proposal {
@@ -391,7 +399,7 @@ impl Search<'_> {
             if searched >= n.min(16) || self.budget.stopped() || self.budget.moves() >= limit {
                 break;
             }
-            self.phase_limit = limit.min(self.budget.moves().saturating_add(768));
+            self.phase_limit = limit.min(self.budget.moves().saturating_add(REPAIR_GROUP_MOVES));
             self.placements.clone_from(&self.incumbent.1.placements);
             let mut usage = vec![0; horizon];
             let current: Vec<_> = self
@@ -692,7 +700,19 @@ pub(super) fn improve(
         error_factor: f64::EPSILON * (8 + 2 * p.vessels.len() + p.loading_distances.len()) as f64,
     };
     let remaining = (1 << p.vessels.len()) - 1;
-    search.coupled_repair()?;
+    // Reopen groups only when the repair's work cap fits in a small share of
+    // the remaining budget, so that small and short limits keep the default
+    // trajectory.
+    let repair_work = p.vessels.len().min(16) as u64 * REPAIR_GROUP_MOVES;
+    if search
+        .budget
+        .share_fits(repair_work, REPAIR_MOVE_SHARE, REPAIR_TIME_SHARE)
+    {
+        let saved = search.budget.narrow(REPAIR_MOVE_SHARE);
+        let repaired = search.coupled_repair();
+        search.budget.restore(saved);
+        repaired?;
+    }
     search.pairs = berth_bounds(&search.domains, search.budget);
     search.conflicts = (0..p.vessels.len())
         .map(|i| {
