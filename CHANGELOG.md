@@ -5,7 +5,7 @@ All notable changes to scheduling-craft are listed here. The format follows
 versions of the Python package; the Rust crate carries the matching SemVer
 version (`0.1.0a4` = `0.1.0-alpha.4`).
 
-## [Unreleased]
+## [0.1.1] - 2026-12-16
 
 ### Added
 
@@ -15,11 +15,12 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 - Quay call scheduling has an opt-in native search under `quay-calls-search`.
 - Surgery has an opt-in native search under `surgery-search`.
 - Vehicle and crew scheduling has an opt-in native search under `vehicle-crew-search`.
-
-## [0.1.1] - 2026-12-16
-
-### Added
-
+- In review, these six searches were never worse than the default build at
+  the same move budget, and every returned schedule passed its check. They
+  give no certificate of optimality.
+- All twelve opt-in searches are off by default and are not in the published
+  wheels. To use them, build the library, CLI and Python bindings from source
+  with the matching Cargo features.
 - Add joint baggage assignment under `baggage-search`.
 - Add bounded setup enumeration and continuous production optimization under `lot-sizing-search`.
 - Coordinate duty completions with the opt-in `crew-recovery-search` feature.
