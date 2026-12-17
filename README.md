@@ -186,6 +186,10 @@ Improve checked routes using continuous berth positions and starts. Reoptimize s
 
 Build room plans by packing each surgeon’s cases together and checking load and span limits. Use patient prices and memoization to combine plans across days. The extra search covers up to 24 patients, 24 rooms and 64 surgeons. Where a hospital has multiple rooms on one day, the added search considers at most one room per surgeon that day. The original search can still supply other feasible schedules.
 
+### Vehicle and crew scheduling · `vehicle-crew-search`
+
+For changeovers, search joint one- and two-piece duties and cover the selected pieces with vehicle paths. Fleet and crew bounds prune the search. Limits include 128 trips, 4,096 pieces and 65,536 duties. Without changeovers the original solver remains in use.
+
 ## Optional comparisons and development
 
 Install `.[cp]` for the OR-Tools job shop comparison and the [flexible-shop CP-SAT control](docs/flexible_cp.md) (`scheduling_craft.flexible_cp`), or `.[mip]` for HiGHS duty selection and SciPy dispatch. The [single-machine tardiness beam](docs/compact_tardiness.md#experimental-single-machine-search) (`scheduling_craft.tardiness_beam`) is native and needs no extra. The LP-IP-craft comparison needs a separate build exposing its partition API. These controls are explicit calls. [Method notes and boundaries](docs/reference-mapping.md) describe what each control tests.
