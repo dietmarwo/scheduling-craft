@@ -148,11 +148,23 @@ For convex patient costs encoded by assignment-gated affine lower bounds, optimi
 
 ### Shift rostering · `shift-search`
 
-Enumerate feasible complete rows when there are at most 24 nurses, 64 day-shift cells and 65,536 total candidate rows before filtering. Use staffing bounds, projected prices and memoization to coordinate row choices. A second search reassigns pairs of nurses over short windows and separated days, including on longer horizons. It checks complete rows before accepting an improvement.
+Enumerate feasible complete rows when there are at most 24 nurses, 64 day-shift cells and 65,536 total candidate rows before filtering. Use staffing bounds, projected prices and memoization to coordinate row choices. A second search reassigns pairs of nurses over short windows and separated days, including on longer horizons. It checks complete rows before accepting an improvement. The search can also exchange short blocks without changing daily coverage or preference cost. It checks both affected rows before retrying window repair. Only a checked improvement replaces the incumbent.
 
 ### Personal rostering · `personal-search`
 
-For penalized demand, combine daily shift and skill choices using lower bounds on remaining row penalties. The joint search is limited to 10 nurses, 16 days, 60,000 total shift rows and 30,000 combinations on any day. Larger rosters can still repair shortages or preferences through exchanges between nurses. A final full check protects the previous solution. Minimum and exact coverage use the existing search.
+For penalized demand, combine daily shift and skill choices using lower bounds on remaining row penalties. The joint search is limited to 10 nurses, 16 days, 60,000 total shift rows and 30,000 combinations on any day. Larger rosters can still repair shortages or preferences through exchanges between nurses. A final full check protects the previous solution. Minimum and exact coverage use the existing search. When the first repair stalls, try seeded block rotations between two or three nurses and edits focused on unmet preferences. The walk may cross a plateau, but only a complete checked improvement replaces the incumbent. Excessive preference lists skip this stage.
+
+### Crew recovery · `crew-recovery-search`
+
+Build alternative completions and select one per duty. Duties may cover the same task. A task left uncovered incurs one cancellation penalty. For up to 18 tasks and 16 duties, the search can split duties into two groups and combine coverage masks. Each group is limited to two million combinations. A bounded branch-and-bound search handles larger combinations. Route generation, retained options and task storage have separate limits. Search can finish without enumerating every route.
+
+### Lot sizing · `lot-sizing-search`
+
+For small instances, enumerate setup sequences and solve for production quantities across machines and periods using a bounded two-phase simplex method. The model accounts for setup carryover, minimum lots and cumulative demand. Enumeration visits at most 4,096 nodes and runs only when at most a sixteenth of the remaining work cap (at least 65,536 moves) and of the remaining time would be spent on it; smaller work caps keep the default search unchanged. Larger models can still reoptimize selected fixed sequences within the tableau limits. A search move may include a bounded linear solve. All quantities must pass the schedule checker.
+
+### Baggage handling · `baggage-search`
+
+Enumerate feasible flight assignments, discard dominated load profiles and branch on the flight with the fewest remaining options. The peak-cost bound handles nonmonotone penalties. Limits on flight count, profile storage and search domains protect the existing incumbent on wide instances.
 
 ## Optional comparisons and development
 

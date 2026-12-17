@@ -1,0 +1,143 @@
+// Two-phase simplex for the bounded continuous subproblems in lot sizing.
+// The last two rows are the objective and the feasibility objective. The
+// last two columns are the artificial variable and the right-hand side.
+use crate::Budget;
+
+const TOLERANCE: f64 = 1e-10;
+const PIVOT_LIMIT: usize = 2048;
+
+pub(super) fn maximize(
+    mut constraints: Vec<(Vec<f64>, f64)>,
+    objective: &[f64],
+    budget: &Budget,
+) -> Option<Vec<f64>> {
+    let rows = constraints.len();
+    let columns = objective.len();
+    let rhs = columns + 1;
+    let auxiliary = columns + rows;
+    let mut basic: Vec<_> = (columns..auxiliary).collect();
+    let mut nonbasic: Vec<_> = (0..columns).chain([auxiliary]).collect();
+    let mut tableau = Vec::with_capacity(rows + 2);
+    for (coefficients, bound) in &mut constraints {
+        // Normalize for the pivot tolerance, without changing the feasible set.
+        if !bound.is_finite() || coefficients.iter().any(|value| !value.is_finite()) {
+            return None;
+        }
+        let scale = coefficients.iter().fold(0.0_f64, |a, b| a.max(b.abs()));
+        let scale = if scale > 0.0 { scale } else { 1.0 };
+        let mut row: Vec<_> = coefficients.iter().map(|value| value / scale).collect();
+        let bound = *bound / scale;
+        if !bound.is_finite() {
+            return None;
+        }
+        row.extend([-1.0, bound]);
+        tableau.push(row);
+    }
+    let scale = objective.iter().fold(1.0_f64, |a, b| a.max(b.abs()));
+    if !scale.is_finite() {
+        return None;
+    }
+    tableau.push(
+        objective
+            .iter()
+            .map(|cost| -cost / scale)
+            .chain([0.0, 0.0])
+            .collect(),
+    );
+    tableau.push(vec![0.0; rhs + 1]);
+    tableau[rows + 1][columns] = 1.0;
+    let mut lp = Tableau {
+        values: tableau,
+        basic: &mut basic,
+        nonbasic: &mut nonbasic,
+        pivots: 0,
+        budget,
+    };
+    let lowest_rhs = (0..rows).min_by(|&i, &j| lp.values[i][rhs].total_cmp(&lp.values[j][rhs]))?;
+    if lp.values[lowest_rhs][rhs] < -TOLERANCE {
+        lp.pivot(lowest_rhs, columns)?;
+        lp.optimize(rows + 1, None)?;
+        if lp.values[rows + 1][rhs] < -TOLERANCE {
+            return None;
+        }
+        if let Some(row) = lp.basic.iter().position(|&variable| variable == auxiliary) {
+            if let Some(column) = (0..=columns)
+                .filter(|&column| lp.values[row][column].abs() > TOLERANCE)
+                .min_by_key(|&column| lp.nonbasic[column])
+            {
+                lp.pivot(row, column)?;
+            }
+        }
+    }
+    lp.optimize(rows, Some(auxiliary))?;
+    let mut solution = vec![0.0; columns];
+    for (row, &variable) in lp.basic.iter().enumerate() {
+        if variable < columns {
+            solution[variable] = lp.values[row][rhs].max(0.0);
+        }
+    }
+    Some(solution)
+}
+
+struct Tableau<'a> {
+    values: Vec<Vec<f64>>,
+    basic: &'a mut [usize],
+    nonbasic: &'a mut [usize],
+    pivots: usize,
+    budget: &'a Budget,
+}
+
+impl Tableau<'_> {
+    fn pivot(&mut self, leaving: usize, entering: usize) -> Option<()> {
+        if self.pivots == PIVOT_LIMIT || self.budget.interrupted() {
+            return None;
+        }
+        self.pivots += 1;
+        let (before, rest) = self.values.split_at_mut(leaving);
+        let (pivot, after) = rest.split_first_mut()?;
+        let inverse = 1.0 / pivot[entering];
+        for row in before.iter_mut().chain(after) {
+            let factor = row[entering] * inverse;
+            if factor != 0.0 {
+                for (value, &source) in row.iter_mut().zip(pivot.iter()) {
+                    *value -= source * factor;
+                }
+                row[entering] = -factor;
+            }
+        }
+        for value in pivot.iter_mut() {
+            *value *= inverse;
+        }
+        pivot[entering] = inverse;
+        std::mem::swap(&mut self.basic[leaving], &mut self.nonbasic[entering]);
+        Some(())
+    }
+
+    fn optimize(&mut self, objective: usize, excluded: Option<usize>) -> Option<()> {
+        let rhs = self.nonbasic.len();
+        loop {
+            // Bland's rule makes degenerate choices deterministic and avoids cycling.
+            let entering = self
+                .nonbasic
+                .iter()
+                .enumerate()
+                .filter(|&(column, &variable)| {
+                    Some(variable) != excluded && self.values[objective][column] < -TOLERANCE
+                })
+                .min_by_key(|&(_, variable)| variable)
+                .map(|(column, _)| column);
+            let Some(column) = entering else {
+                return Some(());
+            };
+            let leaving = (0..self.basic.len())
+                .filter(|&row| self.values[row][column] > TOLERANCE)
+                .min_by(|&i, &j| {
+                    let ratio = |row: usize| self.values[row][rhs] / self.values[row][column];
+                    ratio(i)
+                        .total_cmp(&ratio(j))
+                        .then_with(|| self.basic[i].cmp(&self.basic[j]))
+                })?;
+            self.pivot(leaving, column)?;
+        }
+    }
+}

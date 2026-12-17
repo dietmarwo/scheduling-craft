@@ -3,6 +3,9 @@ use crate::Budget;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
+#[cfg(feature = "crew-recovery-search")]
+mod search;
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Task {
@@ -478,10 +481,25 @@ pub fn solve(
                 };
                 let delta = reduced(&next) - reduced(old);
                 if delta < -1e-8 {
-                    answer.completions[i] = next;
-                    objective += delta;
-                    improved = true;
-                    budget.record(objective);
+                    #[cfg(feature = "crew-recovery-search")]
+                    {
+                        let old = std::mem::replace(&mut answer.completions[i], next);
+                        match check(p, &answer) {
+                            Ok(value) if value < objective => {
+                                objective = value;
+                                improved = true;
+                                budget.record(value);
+                            }
+                            _ => answer.completions[i] = old,
+                        }
+                    }
+                    #[cfg(not(feature = "crew-recovery-search"))]
+                    {
+                        answer.completions[i] = next;
+                        objective += delta;
+                        improved = true;
+                        budget.record(objective);
+                    }
                 }
             }
             for &id in &answer.completions[i].tasks {
@@ -493,6 +511,8 @@ pub fn solve(
         }
         duty_order.reverse();
     }
+    #[cfg(feature = "crew-recovery-search")]
+    search::improve(p, &ordered, &mut answer, objective, budget);
     Ok(Some(answer))
 }
 
@@ -500,7 +520,7 @@ pub fn solve(
 mod tests {
     use super::*;
 
-    fn micro() -> Problem {
+    pub(super) fn micro() -> Problem {
         Problem {
             stations: 3,
             tasks: vec![],
@@ -567,6 +587,132 @@ mod tests {
         p.duties[0].allow_relief_release = true;
         p.duties[0].licenses.clear();
         assert!(completion(&p, &p.duties[0], &[0]).is_none());
+    }
+
+    #[cfg(feature = "crew-recovery-search")]
+    #[test]
+    fn joint_search_moves_work_between_duties() {
+        let mut p = micro();
+        p.duty_change_cost = 0.0;
+        p.reassignment_cost = 0.0;
+        p.duties[0].licenses = vec![0, 1];
+        let mut second = p.duties[0].clone();
+        second.licenses = vec![0];
+        p.duties.push(second);
+        p.tasks = (0..2)
+            .map(|license| Task {
+                departure_station: 0,
+                arrival_station: 0,
+                departure: 10,
+                arrival: 20,
+                required_license: Some(license),
+                cancellation_cost: 20.0 - 10.0 * license as f64,
+            })
+            .collect();
+        let initial = Solution {
+            completions: vec![
+                completion(&p, &p.duties[0], &[0]).unwrap(),
+                completion(&p, &p.duties[1], &[]).unwrap(),
+            ],
+        };
+        let mut stopped = Budget::new(10.0, 0, 1);
+        let kept = solve(&p, Some(&initial), &mut stopped).unwrap().unwrap();
+        assert_eq!(kept.completions, initial.completions);
+        assert_eq!(stopped.moves(), 0);
+        let mut construction = Budget::new(10.0, 100, 1).construction();
+        let kept = solve(&p, Some(&initial), &mut construction)
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.completions, initial.completions);
+        assert_eq!(construction.moves(), 0);
+
+        let mut budget = Budget::new(10.0, 100, 1);
+        let result = solve(&p, Some(&initial), &mut budget).unwrap().unwrap();
+        assert_eq!(check(&p, &result), Ok(0.0));
+        assert_eq!(result.completions[0].tasks, vec![1]);
+        assert_eq!(result.completions[1].tasks, vec![0]);
+    }
+
+    #[cfg(feature = "crew-recovery-search")]
+    #[test]
+    fn joint_search_preserves_overlapping_original_completions() {
+        let mut p = micro();
+        p.tasks.push(Task {
+            departure_station: 0,
+            arrival_station: 0,
+            departure: 10,
+            arrival: 20,
+            required_license: Some(0),
+            cancellation_cost: 20.0,
+        });
+        p.duties[0].original_tasks = vec![0];
+        p.duties.push(p.duties[0].clone());
+        let mut budget = Budget::new(10.0, 100, 1);
+        let result = solve(&p, None, &mut budget).unwrap().unwrap();
+        assert_eq!(check(&p, &result), Ok(0.0));
+        assert!(result.completions.iter().all(|c| c.tasks == vec![0]));
+    }
+
+    #[cfg(feature = "crew-recovery-search")]
+    #[test]
+    fn joint_search_matches_exhaustive_small_instances() {
+        let mut random = 913u64;
+        let mut next = || {
+            random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
+            random >> 32
+        };
+        for trial in 0..80 {
+            let mut p = micro();
+            p.duties.push(p.duties[0].clone());
+            p.duties[0].original_tasks = vec![0, 2];
+            p.duties[1].original_tasks = vec![1, 3];
+            p.duties[1].allow_relief_release = false;
+            p.duties[1].base = 1;
+            p.duties[1].current_station = 1;
+            p.taxis.push(Taxi {
+                from: 0,
+                to: 1,
+                minutes: (next() % 10) as u32,
+            });
+            for i in 0..6 {
+                let depart = i * 6 + 1;
+                p.tasks.push(Task {
+                    departure_station: (next() % 2) as usize,
+                    arrival_station: (next() % 2) as usize,
+                    departure: depart,
+                    arrival: depart + (next() % 10) as u32 + 1,
+                    required_license: Some((next() % 11 == 0) as usize),
+                    cancellation_cost: (next() % 34) as f64 / 3.0,
+                });
+            }
+            let options: Vec<Vec<_>> = p
+                .duties
+                .iter()
+                .map(|duty| {
+                    (0..1 << p.tasks.len())
+                        .filter_map(|mask| {
+                            let route: Vec<_> = (0..p.tasks.len())
+                                .filter(|&id| mask & (1 << id) != 0)
+                                .collect();
+                            completion(&p, duty, &route)
+                        })
+                        .collect()
+                })
+                .collect();
+            let mut expected = f64::INFINITY;
+            for a in &options[0] {
+                for b in &options[1] {
+                    let candidate = Solution {
+                        completions: vec![a.clone(), b.clone()],
+                    };
+                    expected = expected.min(check(&p, &candidate).unwrap());
+                }
+            }
+            let mut budget = Budget::new(10.0, 100_000, 1);
+            let actual = solve(&p, None, &mut budget).unwrap().unwrap();
+            let objective = check(&p, &actual).unwrap();
+            assert!((expected - objective).abs() < 1e-9, "instance {trial}");
+        }
     }
 
     #[test]

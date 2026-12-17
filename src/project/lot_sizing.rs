@@ -1,6 +1,9 @@
 use crate::Budget;
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "lot-sizing-search")]
+mod search;
+
 const EPS: f64 = 1e-7;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -751,11 +754,35 @@ pub fn solve(
     let mut working = best.clone();
     let mut working_cost = best_cost;
     let mut undo = Undo::default();
-    while budget.tick() {
+    #[cfg(feature = "lot-sizing-search")]
+    let mut reoptimize = false;
+    loop {
+        #[cfg(feature = "lot-sizing-search")]
+        if trial == 1 && !budget.construct_only() {
+            let before = best_cost;
+            reoptimize = !search::paths(p, &mut best, &mut best_cost, budget);
+            if best_cost <= EPS {
+                break;
+            }
+            // Leave the default trajectory untouched unless the enumeration improved it.
+            if best_cost < before {
+                working.clone_from(&best);
+                working_cost = best_cost;
+            }
+        }
+        if !budget.tick() {
+            break;
+        }
         let key = mixed(budget.seed().wrapping_add(trial));
         let restart = working.is_none() || trial.is_multiple_of(64);
         let use_best = best.is_some() && trial % 384 == 192;
-        if !use_best && !restart {
+        // The optional quantity reoptimization needs the perturbed candidate
+        // beside its parent, so that one trial per restart cycle edits a copy.
+        #[cfg(feature = "lot-sizing-search")]
+        let in_place = !(reoptimize && (trial + 1) % 64 == 2);
+        #[cfg(not(feature = "lot-sizing-search"))]
+        let in_place = true;
+        if !use_best && !restart && in_place {
             trial += 1;
             let current = working.as_mut().unwrap();
             let Some(edit) = Edit::choose(p, current, key) else {
@@ -785,17 +812,36 @@ pub fn solve(
 
         let candidate = if use_best {
             best.clone()
-        } else {
+        } else if restart {
             let lookahead = if trial == 0 {
                 0
             } else {
                 1 + (key as usize % 4)
             };
             construct(p, key, lookahead, trial > 0, budget)
+        } else {
+            working.as_ref().and_then(|last| {
+                let edit = Edit::choose(p, last, key)?;
+                let mut varied = last.clone();
+                edit.apply(&mut varied);
+                Some(varied)
+            })
         };
         trial += 1;
         let Some(candidate) = candidate else {
             continue;
+        };
+        #[cfg(feature = "lot-sizing-search")]
+        let candidate = if reoptimize && trial % 64 == 2 {
+            search::quantities(p, &candidate, budget)
+                .filter(|optimized| {
+                    check(p, optimized).is_ok_and(|cost| {
+                        check(p, &candidate).map_or(true, |original| cost + EPS < original)
+                    })
+                })
+                .unwrap_or(candidate)
+        } else {
+            candidate
         };
         let Ok(cost) = evaluate(&candidate) else {
             continue;
@@ -996,6 +1042,110 @@ mod tests {
         });
         p.machines[0].periods[0].capacity += 1.0;
         assert!(check(&p, &s).unwrap_err().contains("setup limit"));
+    }
+
+    #[cfg(feature = "lot-sizing-search")]
+    #[test]
+    fn optimizes_quantities_across_a_carried_setup() {
+        let mut p = example();
+        p.machines[0].periods[0].capacity = 1.75;
+        let path = Solution {
+            machines: vec![MachineSchedule {
+                initial_item: 0,
+                periods: vec![
+                    vec![Lot {
+                        item: 1,
+                        quantity: 0.0,
+                    }],
+                    Vec::new(),
+                ],
+            }],
+        };
+        let budget = Budget::new(1.0, 100, 7);
+        let solution = search::quantities(&p, &path, &budget).unwrap();
+        assert_eq!(check(&p, &solution).unwrap(), 3.0);
+        assert_eq!(solution.machines[0].periods[1][0].quantity, 0.25);
+        p.machines[0].periods[0].capacity -= 0.125;
+        assert!(search::quantities(&p, &path, &budget).is_none());
+    }
+
+    #[cfg(feature = "lot-sizing-search")]
+    #[test]
+    fn quantity_model_applies_shared_production_limits() {
+        let mut p = Problem {
+            demands: vec![vec![0.25, 1.25]],
+            holding_costs: vec![2.0],
+            minimum_lots: vec![0.0],
+            production_limits: vec![vec![1.0, 1.0]],
+            machines: vec![
+                Machine {
+                    periods: vec![
+                        Period {
+                            capacity: 0.75,
+                            processing_times: vec![1.0],
+                            setup_limits: vec![1],
+                        };
+                        2
+                    ],
+                    setup_times: vec![vec![0.0]],
+                    setup_costs: vec![vec![0.0]],
+                };
+                2
+            ],
+        };
+        let path = Solution {
+            machines: vec![
+                MachineSchedule {
+                    initial_item: 0,
+                    periods: vec![Vec::new(); 2],
+                };
+                2
+            ],
+        };
+        let budget = Budget::new(1.0, 100, 7);
+        let solution = search::quantities(&p, &path, &budget).unwrap();
+        assert_eq!(check(&p, &solution).unwrap(), 0.5);
+        p.production_limits[0][0] = 0.375;
+        assert!(search::quantities(&p, &path, &budget).is_none());
+    }
+
+    #[cfg(feature = "lot-sizing-search")]
+    #[test]
+    fn search_respects_work_limit_and_improves_checked_start() {
+        let p = example();
+        let warm = Solution {
+            machines: vec![MachineSchedule {
+                initial_item: 0,
+                periods: vec![
+                    vec![
+                        Lot {
+                            item: 0,
+                            quantity: 0.75,
+                        },
+                        Lot {
+                            item: 1,
+                            quantity: 0.75,
+                        },
+                    ],
+                    Vec::new(),
+                ],
+            }],
+        };
+        let warm_cost = check(&p, &warm).unwrap();
+        let mut limited = Budget::new(1.0, 1, 7);
+        let solution = solve(&p, Some(&warm), &mut limited).unwrap().unwrap();
+        assert!(check(&p, &solution).unwrap() <= warm_cost);
+        assert_eq!(limited.moves(), 1);
+        // Below the enumeration share the default trajectory runs unchanged.
+        let mut small = Budget::new(1.0, 1000, 7);
+        let (mut none, mut cost) = (None, f64::INFINITY);
+        assert!(search::paths(&p, &mut none, &mut cost, &mut small));
+        assert!(none.is_none() && small.moves() == 0);
+        let limit = 1 << 17;
+        let mut budget = Budget::new(10.0, limit, 7);
+        let solution = solve(&p, Some(&warm), &mut budget).unwrap().unwrap();
+        assert_eq!(check(&p, &solution).unwrap(), 2.75);
+        assert!(budget.moves() <= limit);
     }
 
     #[test]
