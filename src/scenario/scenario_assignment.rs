@@ -124,6 +124,43 @@ fn earliest(events: &[(u64, i128)], release: u64, duration: u64, available: i128
     candidate
 }
 
+fn priority(p: &Problem, s: &Scenario, f: usize, j: usize, rule: usize) -> (u128, u128, usize) {
+    let d = s.durations[f][j];
+    let area = u128::from(d) * u128::from(p.demands[f][j]);
+    let release = p.release_times[j];
+    match rule {
+        0 => (u128::from(release), u128::MAX - area, j),
+        1 => (u128::from(release), u128::from(u64::MAX - d), j),
+        2 => (u128::MAX - area, u128::from(release), j),
+        _ => (u128::from(u64::MAX - d), u128::from(release), j),
+    }
+}
+
+fn schedule_job(
+    p: &Problem,
+    s: &Scenario,
+    f: usize,
+    j: usize,
+    events: &mut Vec<(u64, i128)>,
+) -> (u64, u64) {
+    let duration = s.durations[f][j];
+    let demand = i128::from(p.demands[f][j]);
+    let start = earliest(
+        events,
+        p.release_times[j],
+        duration,
+        i128::from(p.capacities[f]) - demand,
+    );
+    let finish = start + duration;
+    if duration > 0 && demand > 0 {
+        events.push((start, demand));
+        events.push((finish, -demand));
+        events.sort_unstable();
+    }
+    (start, finish)
+}
+
+#[cfg(test)]
 fn schedule(p: &Problem, assign: &[usize], rule: usize) -> (f64, Solution) {
     let mut starts = Vec::with_capacity(p.scenarios.len());
     let mut expected = 0.0;
@@ -131,37 +168,13 @@ fn schedule(p: &Problem, assign: &[usize], rule: usize) -> (f64, Solution) {
         let mut events = vec![Vec::new(); p.capacities.len()];
         let mut row = vec![0; assign.len()];
         let mut order: Vec<usize> = (0..assign.len()).collect();
-        order.sort_unstable_by_key(|&j| {
-            let f = assign[j];
-            let d = s.durations[f][j];
-            let area = u128::from(d) * u128::from(p.demands[f][j]);
-            let release = p.release_times[j];
-            match rule {
-                0 => (u128::from(release), u128::MAX - area, j),
-                1 => (u128::from(release), u128::from(u64::MAX - d), j),
-                2 => (u128::MAX - area, u128::from(release), j),
-                _ => (u128::from(u64::MAX - d), u128::from(release), j),
-            }
-        });
+        order.sort_unstable_by_key(|&j| priority(p, s, assign[j], j, rule));
         let mut makespan = 0;
         for j in order {
             let f = assign[j];
-            let duration = s.durations[f][j];
-            let demand = i128::from(p.demands[f][j]);
-            let start = earliest(
-                &events[f],
-                p.release_times[j],
-                duration,
-                i128::from(p.capacities[f]) - demand,
-            );
-            let finish = start + duration;
+            let (start, finish) = schedule_job(p, s, f, j, &mut events[f]);
             row[j] = start;
             makespan = makespan.max(finish);
-            if duration > 0 && demand > 0 {
-                events[f].push((start, demand));
-                events[f].push((finish, -demand));
-                events[f].sort_unstable();
-            }
         }
         starts.push(row);
         expected += s.probability * makespan as f64;
@@ -173,6 +186,160 @@ fn schedule(p: &Problem, assign: &[usize], rule: usize) -> (f64, Solution) {
             starts,
         },
     )
+}
+
+#[derive(Default)]
+struct Facility {
+    starts: Vec<(usize, u64)>,
+    makespan: u64,
+}
+
+impl Facility {
+    fn replay(
+        &mut self,
+        p: &Problem,
+        scenario: &Scenario,
+        facility: usize,
+        jobs: impl Iterator<Item = usize>,
+        rule: usize,
+        events: &mut Vec<(u64, i128)>,
+    ) {
+        events.clear();
+        self.starts.clear();
+        self.starts.extend(jobs.map(|j| (j, 0)));
+        self.starts
+            .sort_unstable_by_key(|&(j, _)| priority(p, scenario, facility, j, rule));
+        self.makespan = 0;
+        for (j, start) in &mut self.starts {
+            let (time, finish) = schedule_job(p, scenario, facility, *j, events);
+            *start = time;
+            self.makespan = self.makespan.max(finish);
+        }
+    }
+}
+
+struct Schedules {
+    removal: Option<(usize, usize, usize)>,
+    facilities: Vec<Vec<Facility>>,
+    changed: Vec<[Facility; 2]>,
+    events: Vec<(u64, i128)>,
+}
+
+impl Schedules {
+    fn new(p: &Problem, assignment: &[usize], rule: usize) -> Self {
+        let mut events = Vec::new();
+        let mut jobs = vec![Vec::new(); p.capacities.len()];
+        for (j, &f) in assignment.iter().enumerate() {
+            jobs[f].push(j);
+        }
+        let facilities = p
+            .scenarios
+            .iter()
+            .map(|s| {
+                jobs.iter()
+                    .enumerate()
+                    .map(|(f, jobs)| {
+                        let mut schedule = Facility::default();
+                        schedule.replay(p, s, f, jobs.iter().copied(), rule, &mut events);
+                        schedule
+                    })
+                    .collect()
+            })
+            .collect();
+        Self {
+            removal: None,
+            facilities,
+            changed: p
+                .scenarios
+                .iter()
+                .map(|_| [Facility::default(), Facility::default()])
+                .collect(),
+            events,
+        }
+    }
+
+    fn evaluate(
+        &mut self,
+        p: &Problem,
+        job: usize,
+        source: usize,
+        destination: usize,
+        rule: usize,
+    ) -> f64 {
+        let mut expected = 0.0;
+        let replay = self.removal != Some((job, source, rule));
+        self.removal = Some((job, source, rule));
+        for ((s, facilities), changes) in p
+            .scenarios
+            .iter()
+            .zip(&self.facilities)
+            .zip(&mut self.changed)
+        {
+            let [remove, add] = changes;
+            if replay {
+                let remaining = facilities[source]
+                    .starts
+                    .iter()
+                    .map(|&(j, _)| j)
+                    .filter(|&j| j != job);
+                remove.replay(p, s, source, remaining, rule, &mut self.events);
+            }
+            let expanded = facilities[destination]
+                .starts
+                .iter()
+                .map(|&(j, _)| j)
+                .chain([job]);
+            add.replay(p, s, destination, expanded, rule, &mut self.events);
+            let unchanged = facilities
+                .iter()
+                .enumerate()
+                .filter(|(f, _)| *f != source && *f != destination)
+                .map(|(_, schedule)| schedule.makespan)
+                .max()
+                .unwrap_or(0);
+            expected += s.probability * unchanged.max(remove.makespan).max(add.makespan) as f64;
+        }
+        expected
+    }
+
+    fn accept(&mut self, source: usize, destination: usize) {
+        self.removal = None;
+        for (facilities, [remove, add]) in self.facilities.iter_mut().zip(&mut self.changed) {
+            std::mem::swap(&mut facilities[source], remove);
+            std::mem::swap(&mut facilities[destination], add);
+        }
+    }
+
+    fn expected(&self, p: &Problem) -> f64 {
+        p.scenarios
+            .iter()
+            .zip(&self.facilities)
+            .map(|(s, facilities)| {
+                let makespan = facilities.iter().map(|f| f.makespan).max().unwrap_or(0);
+                s.probability * makespan as f64
+            })
+            .sum()
+    }
+
+    fn solution(&self, assignment: &[usize]) -> Solution {
+        let starts = self
+            .facilities
+            .iter()
+            .map(|facilities| {
+                let mut row = vec![0; assignment.len()];
+                for facility in facilities {
+                    for &(j, start) in &facility.starts {
+                        row[j] = start;
+                    }
+                }
+                row
+            })
+            .collect();
+        Solution {
+            assignment: assignment.to_vec(),
+            starts,
+        }
+    }
 }
 
 fn greedy(p: &Problem, eligible: &[Vec<usize>], attempt: usize, seed: u64) -> Vec<usize> {
@@ -256,10 +423,11 @@ pub fn solve(
             greedy(p, &eligible, attempt, budget.seed())
         };
         let rule = attempt % 4;
-        let (mut cost, solution) = schedule(p, &trial, rule);
+        let mut schedules = Schedules::new(p, &trial, rule);
+        let mut cost = schedules.expected(p);
         if best.as_ref().is_none_or(|(value, _)| cost < *value) {
             budget.record(cost);
-            best = Some((cost, solution));
+            best = Some((cost, schedules.solution(&trial)));
         }
         if budget.construct_only() {
             break;
@@ -272,19 +440,19 @@ pub fn solve(
                     if f == chosen || !budget.tick() {
                         continue;
                     }
-                    trial[j] = f;
-                    let (value, solution) = schedule(p, &trial, rule);
+                    let value = schedules.evaluate(p, j, chosen, f, rule);
                     if value < cost {
+                        schedules.accept(chosen, f);
+                        trial[j] = f;
                         cost = value;
                         chosen = f;
                         changed = true;
                         if best.as_ref().is_none_or(|(value, _)| cost < *value) {
                             budget.record(cost);
-                            best = Some((cost, solution));
+                            best = Some((cost, schedules.solution(&trial)));
                         }
                     }
                 }
-                trial[j] = chosen;
                 if budget.stopped() {
                     break;
                 }
@@ -354,5 +522,49 @@ mod tests {
         assert_eq!(check(&p, &s).unwrap(), 7.0);
         s.starts[0][2] = 3;
         assert!(check(&p, &s).is_err());
+    }
+    #[test]
+    fn two_facility_replay_matches_full_schedule_for_each_priority() {
+        let p = Problem {
+            capacities: vec![3, 4, 5],
+            demands: vec![
+                vec![2, 1, 0, 1, 2],
+                vec![1, 1, 2, 0, 1],
+                vec![1, 2, 0, 2, 3],
+            ],
+            release_times: vec![0, 2, 2, 1, 0],
+            scenarios: vec![
+                Scenario {
+                    probability: 0.25,
+                    durations: vec![vec![2, 3, 3, 2, 0]; 3],
+                },
+                Scenario {
+                    probability: 0.75,
+                    durations: vec![vec![3, 0, 4, 2, 6]; 3],
+                },
+            ],
+        };
+        for rule in 0..4 {
+            let mut assignment = vec![0, 0, 1, 1, 2];
+            let mut cache = Schedules::new(&p, &assignment, rule);
+            for (job, destination, accept) in
+                [(0, 1, false), (0, 2, true), (1, 1, true), (0, 0, false)]
+            {
+                let source = assignment[job];
+                let mut trial = assignment.clone();
+                trial[job] = destination;
+                let expected = schedule(&p, &trial, rule).0;
+                assert_eq!(cache.evaluate(&p, job, source, destination, rule), expected);
+                if accept {
+                    cache.accept(source, destination);
+                    assignment = trial;
+                }
+                let (objective, full) = schedule(&p, &assignment, rule);
+                let partial = cache.solution(&assignment);
+                assert_eq!(cache.expected(&p), objective);
+                assert_eq!(partial.starts, full.starts);
+                assert_eq!(check(&p, &partial), Ok(objective));
+            }
+        }
     }
 }

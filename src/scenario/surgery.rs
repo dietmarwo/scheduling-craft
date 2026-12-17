@@ -298,6 +298,94 @@ impl Calendar {
     }
 }
 
+type OptionRef = (usize, usize);
+
+struct Dependencies {
+    rooms: Vec<Vec<OptionRef>>,
+    deployments: Vec<Vec<OptionRef>>,
+}
+
+impl Dependencies {
+    fn new(p: &Problem, choices: &[Vec<OptionData>]) -> Self {
+        let mut index = Self {
+            rooms: vec![Vec::new(); p.rooms.len()],
+            deployments: vec![Vec::new(); p.availability.len() * p.days],
+        };
+        for (patient, row) in choices.iter().enumerate() {
+            if !p.patients[patient].mandatory {
+                continue;
+            }
+            for (i, option) in row.iter().enumerate() {
+                index.rooms[option.room].push((patient, i));
+                let day = p.rooms[option.room].day;
+                index.deployments[option.surgeon * p.days + day].push((patient, i));
+            }
+        }
+        index
+    }
+}
+
+struct Availability {
+    counts: Vec<usize>,
+    valid: Vec<Vec<bool>>,
+    pending: Vec<bool>,
+}
+
+impl Availability {
+    fn new(p: &Problem, cal: &Calendar, choices: &[Vec<OptionData>]) -> Self {
+        let pending: Vec<_> = p.patients.iter().map(|patient| patient.mandatory).collect();
+        let valid: Vec<Vec<bool>> = choices
+            .iter()
+            .enumerate()
+            .map(|(j, row)| {
+                if pending[j] {
+                    row.iter()
+                        .map(|&o| cal.placement(p, j, o).is_some())
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
+        let counts = valid
+            .iter()
+            .map(|row| row.iter().filter(|&&x| x).count())
+            .collect();
+        Self {
+            counts,
+            valid,
+            pending,
+        }
+    }
+
+    fn refresh(
+        &mut self,
+        p: &Problem,
+        cal: &Calendar,
+        choices: &[Vec<OptionData>],
+        index: &Dependencies,
+        placed: usize,
+        case: &Case,
+    ) {
+        self.pending[placed] = false;
+        let day = p.rooms[case.room].day;
+        let deployment = case.surgeon * p.days + day;
+        let mut update = |&(j, i): &OptionRef| {
+            if self.pending[j] {
+                let valid = cal.placement(p, j, choices[j][i]).is_some();
+                let old = &mut self.valid[j][i];
+                self.counts[j] = self.counts[j] + usize::from(valid) - usize::from(*old);
+                *old = valid;
+            }
+        };
+        index.rooms[case.room].iter().for_each(&mut update);
+        index.deployments[deployment]
+            .iter()
+            .filter(|&&(j, i)| choices[j][i].room != case.room)
+            .for_each(update);
+    }
+}
+
 fn random(state: &mut u64) -> f64 {
     *state = state
         .wrapping_mul(6364136223846793005)
@@ -376,6 +464,14 @@ pub fn solve(
     {
         return Ok(None);
     }
+    let use_index = p
+        .patients
+        .iter()
+        .filter(|patient| patient.mandatory)
+        .take(8)
+        .count()
+        == 8;
+    let dependencies = use_index.then(|| Dependencies::new(p, &choices));
     let mut state = budget.seed();
     for attempt in 0usize..4096 {
         if !budget.tick() {
@@ -413,15 +509,23 @@ pub fn solve(
         let mut feasible = true;
         if !attempt.is_multiple_of(8) {
             let mut remaining: Vec<_> = order.iter().filter(|x| !x.0).map(|x| (x.1, x.2)).collect();
+            let mut availability = dependencies
+                .as_ref()
+                .map(|_| Availability::new(p, &calendar, &choices));
             while !remaining.is_empty() {
                 let (i, available, _) = remaining
                     .iter()
                     .enumerate()
                     .map(|(i, &(priority, j))| {
-                        let available = choices[j]
-                            .iter()
-                            .filter(|&&option| calendar.placement(p, j, option).is_some())
-                            .count();
+                        let available = availability.as_ref().map_or_else(
+                            || {
+                                choices[j]
+                                    .iter()
+                                    .filter(|&&option| calendar.placement(p, j, option).is_some())
+                                    .count()
+                            },
+                            |cache| cache.counts[j],
+                        );
                         (i, available, priority)
                     })
                     .min_by(|a, b| a.1.cmp(&b.1).then(a.2.total_cmp(&b.2)))
@@ -431,7 +535,15 @@ pub fn solve(
                     break;
                 }
                 let (_, j) = remaining.swap_remove(i);
-                solution.cases[j] = place(p, &mut calendar, &choices[j], j, attempt, &mut state);
+                let case = place(p, &mut calendar, &choices[j], j, attempt, &mut state);
+                if let (Some(cache), Some(index), Some(case)) =
+                    (&mut availability, &dependencies, &case)
+                {
+                    if !remaining.is_empty() {
+                        cache.refresh(p, &calendar, &choices, index, j, case);
+                    }
+                }
+                solution.cases[j] = case;
             }
         }
         if feasible {
@@ -549,5 +661,33 @@ mod tests {
         assert!(check(&p, &s).is_err());
         p.availability[0][0] = 12.0;
         assert!(check(&p, &s).is_ok());
+    }
+    #[test]
+    fn option_counts_track_room_and_surgeon_day_changes() {
+        let mut p = setup();
+        p.rooms[1].hospital = 1;
+        p.deployment_costs.push(vec![2.]);
+        p.patients
+            .extend((0..3).map(|_| p.patients[0].clone()).collect::<Vec<_>>());
+        p.patients[2].durations[0] = Some(5.0);
+        p.patients[3].cleaning = 3.0;
+        let choices = options(&p);
+        let dependencies = Dependencies::new(&p, &choices);
+        let mut calendar = Calendar::new(&p);
+        let mut availability = Availability::new(&p, &calendar, &choices);
+        for j in [0, 3, 4] {
+            if let Some(case) = place(&p, &mut calendar, &choices[j], j, 1, &mut 7) {
+                availability.refresh(&p, &calendar, &choices, &dependencies, j, &case);
+                for (patient, options) in choices.iter().enumerate() {
+                    if availability.pending[patient] {
+                        let count = options
+                            .iter()
+                            .filter(|&&o| calendar.placement(&p, patient, o).is_some())
+                            .count();
+                        assert_eq!(availability.counts[patient], count);
+                    }
+                }
+            }
+        }
     }
 }

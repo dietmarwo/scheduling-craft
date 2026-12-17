@@ -120,7 +120,9 @@ pub fn validate(p: &Problem) -> Result<(), String> {
             slope = segment.marginal_cost;
         }
         if (width - (g.maximum_output - g.minimum_output)).abs() > TOLERANCE {
-            return Err(format!("Generator {i} production widths must cover the complete range above minimum output"));
+            return Err(format!(
+                "Generator {i} production widths must cover the complete range above minimum output"
+            ));
         }
         let mut previous = 0;
         for (index, tier) in g.startup_cost.iter().enumerate() {
@@ -132,7 +134,11 @@ pub fn validate(p: &Problem) -> Result<(), String> {
                     previous = downtime;
                 }
                 None if index + 1 == g.startup_cost.len() => {}
-                _ => return Err(format!("Generator {i} needs increasing startup thresholds followed by an unbounded tier")),
+                _ => {
+                    return Err(format!(
+                        "Generator {i} needs increasing startup thresholds followed by an unbounded tier"
+                    ));
+                }
             }
         }
     }
@@ -337,12 +343,59 @@ fn next_drop(p: &Problem, t: usize, strategy: Strategy) -> f64 {
 }
 
 #[derive(Clone, Copy)]
+struct DemandAhead {
+    maximum: f64,
+    drop: f64,
+    drop_offset: usize,
+    rise: bool,
+}
+
+fn demand_ahead(p: &Problem, t: usize, lookahead: usize) -> DemandAhead {
+    let demand = p.demand[t];
+    let mut result = DemandAhead {
+        maximum: demand,
+        drop: 0.0,
+        drop_offset: 1,
+        rise: p.demand.get(t + 1).is_some_and(|&next| next > demand),
+    };
+    for (i, &next) in p.demand[t + 1..].iter().take(lookahead).enumerate() {
+        result.maximum = result.maximum.max(next);
+        if next < demand {
+            let offset = i + 1;
+            let slope = (demand - next) / offset as f64;
+            if slope >= result.drop {
+                result.drop = slope;
+                result.drop_offset = offset;
+            }
+        }
+    }
+    result
+}
+
+fn demand_table<'a>(
+    p: &Problem,
+    lookahead: usize,
+    cache: &'a mut [Vec<DemandAhead>; 9],
+) -> Option<&'a [DemandAhead]> {
+    if p.demand.len() > 16_384 {
+        return None;
+    }
+    // A lookahead beyond the cache falls back to the uncached path.
+    let table = cache.get_mut(lookahead)?;
+    if table.is_empty() {
+        table.extend((0..p.demand.len()).map(|t| demand_ahead(p, t, lookahead)));
+    }
+    Some(table)
+}
+
+#[derive(Clone, Copy)]
 struct Increment {
     score: f64,
     generator: usize,
     amount: f64,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn dispatch(
     p: &Problem,
     t: usize,
@@ -351,6 +404,7 @@ fn dispatch(
     online: &[bool],
     aggregate: Aggregate,
     strategy: Strategy,
+    ahead: Option<DemandAhead>,
 ) -> Vec<f64> {
     let mut output: Vec<_> = limits
         .iter()
@@ -359,18 +413,23 @@ fn dispatch(
         .collect();
     let mut missing = (p.demand[t] - aggregate.lower).max(0.0);
     let mut increments = Vec::new();
-    let drop = next_drop(p, t, strategy);
-    let rise = p
-        .demand
-        .get(t + 1)
-        .is_some_and(|demand| *demand > p.demand[t]);
-    let drop_offset = (1..=strategy.lookahead.min(p.demand.len() - t - 1))
-        .filter(|&offset| p.demand[t + offset] < p.demand[t])
-        .max_by(|&a, &b| {
-            ((p.demand[t] - p.demand[t + a]) / a as f64)
-                .total_cmp(&((p.demand[t] - p.demand[t + b]) / b as f64))
-        })
-        .unwrap_or(1);
+    let (drop, rise, drop_offset) = if let Some(ahead) = ahead {
+        (ahead.drop, ahead.rise, ahead.drop_offset)
+    } else {
+        let drop = next_drop(p, t, strategy);
+        let rise = p
+            .demand
+            .get(t + 1)
+            .is_some_and(|demand| *demand > p.demand[t]);
+        let drop_offset = (1..=strategy.lookahead.min(p.demand.len() - t - 1))
+            .filter(|&offset| p.demand[t + offset] < p.demand[t])
+            .max_by(|&a, &b| {
+                ((p.demand[t] - p.demand[t + a]) / a as f64)
+                    .total_cmp(&((p.demand[t] - p.demand[t + b]) / b as f64))
+            })
+            .unwrap_or(1);
+        (drop, rise, drop_offset)
+    };
     let fraction = if strategy.protect_ramps {
         1.0
     } else {
@@ -460,7 +519,12 @@ fn dispatch(
     output
 }
 
-fn construct(p: &Problem, strategy: Strategy, budget: &Budget) -> Option<Solution> {
+fn construct(
+    p: &Problem,
+    strategy: Strategy,
+    budget: &Budget,
+    table: Option<&[DemandAhead]>,
+) -> Option<Solution> {
     let fleet = p.generators.len();
     let periods = p.demand.len();
     let mut solution = Solution {
@@ -534,11 +598,17 @@ fn construct(p: &Problem, strategy: Strategy, budget: &Budget) -> Option<Solutio
         if aggregate.lower > demand + TOLERANCE {
             return None;
         }
-        let soon = p.demand[t + 1..]
-            .iter()
-            .take(strategy.lookahead)
-            .copied()
-            .fold(demand, f64::max);
+        let ahead = table.map(|table| table[t]);
+        let soon = ahead.map_or_else(
+            || {
+                p.demand[t + 1..]
+                    .iter()
+                    .take(strategy.lookahead)
+                    .copied()
+                    .fold(demand, |maximum, demand| maximum.max(demand))
+            },
+            |entry| entry.maximum,
+        );
         let target =
             demand + (soon - demand).min(demand * strategy.margin) + demand * strategy.margin;
         let target_reserve = need_reserve.max(target);
@@ -573,7 +643,9 @@ fn construct(p: &Problem, strategy: Strategy, budget: &Budget) -> Option<Solutio
                 }
                 let mut reduced = aggregate;
                 reduced.add(&p.generators[i], limits[i], -1.0);
-                let future_low = (demand - next_drop(p, t, strategy)).max(0.0);
+                let future_low = (demand
+                    - ahead.map_or_else(|| next_drop(p, t, strategy), |entry| entry.drop))
+                .max(0.0);
                 if reduced.covers(target, target_reserve)
                     && (aggregate.lower > future_low || p.generators[i].no_load_cost > 0.0)
                 {
@@ -585,7 +657,7 @@ fn construct(p: &Problem, strategy: Strategy, budget: &Budget) -> Option<Solutio
         if !aggregate.covers(demand, need_reserve) {
             return None;
         }
-        let output = dispatch(p, t, &states, &limits, &online, aggregate, strategy);
+        let output = dispatch(p, t, &states, &limits, &online, aggregate, strategy, ahead);
         for i in 0..fleet {
             let previous = states[i];
             let on = online[i];
@@ -717,7 +789,7 @@ fn redispatch(p: &Problem, solution: &mut Solution, reverse: bool, budget: &Budg
             limits[i].upper = limits[i].upper.max(solution.output[i][t]);
             aggregate.add(g, limits[i], 1.0);
         }
-        let output = dispatch(p, t, &states, &limits, &online, aggregate, merit);
+        let output = dispatch(p, t, &states, &limits, &online, aggregate, merit, None);
         for (i, power) in output.into_iter().enumerate() {
             solution.output[i][t] = power;
         }
@@ -1209,11 +1281,14 @@ pub fn solve(
             return Ok(best);
         }
     }
+    let mut demand_cache = std::array::from_fn(|_| Vec::new());
     for attempt in 0..64 {
         if budget.stopped() {
             break;
         }
-        let candidate = construct(p, strategy(attempt, budget.seed()), budget);
+        let plan = strategy(attempt, budget.seed());
+        let table = demand_table(p, plan.lookahead, &mut demand_cache);
+        let candidate = construct(p, plan, budget, table);
         budget.tick();
         if let Some(candidate) = candidate {
             retain(p, candidate, &mut best, &mut incumbent, budget);
@@ -1232,7 +1307,9 @@ pub fn solve(
         if !budget.tick() {
             break;
         }
-        if let Some(candidate) = construct(p, economic_strategy(attempt, budget.seed()), budget) {
+        let plan = economic_strategy(attempt, budget.seed());
+        let table = demand_table(p, plan.lookahead, &mut demand_cache);
+        if let Some(candidate) = construct(p, plan, budget, table) {
             retain(p, candidate, &mut best, &mut incumbent, budget);
         }
     }

@@ -157,12 +157,13 @@ impl Resources {
         }
     }
 
-    fn choose(
+    fn choose<const CACHE: bool>(
         &self,
         p: &Problem,
         index: usize,
         profiles: &[usize],
         time_bias: f64,
+        work: Option<&[Option<u128>]>,
     ) -> Option<Placement> {
         let v = &p.vessels[index];
         let mut best = None;
@@ -184,9 +185,16 @@ impl Resources {
                     if finish > close {
                         continue;
                     }
-                    let work = (start..finish)
-                        .map(|t| usage(p, start, cranes, t) as f64)
-                        .sum::<f64>();
+                    let work = (if CACHE { work } else { None })
+                        .and_then(|work| work[profile])
+                        .map(|work| {
+                            (work - (start % p.steps_per_shift) as u128 * cranes[0] as u128) as f64
+                        })
+                        .unwrap_or_else(|| {
+                            (start..finish)
+                                .map(|t| usage(p, start, cranes, t) as f64)
+                                .sum()
+                        });
                     let candidate = score + time_bias * (finish - start) as f64 + 1e-7 * work;
                     if candidate < best_score
                         && (start..finish).all(|t| {
@@ -235,12 +243,42 @@ pub fn solve(
     initial: Option<&Solution>,
     budget: &mut Budget,
 ) -> Result<Option<Solution>, String> {
+    if p.steps_per_shift < 6 {
+        solve_impl::<false>(p, initial, budget)
+    } else {
+        solve_impl::<true>(p, initial, budget)
+    }
+}
+
+// Keep the short-shift hot loop free of the optional work lookup.
+fn solve_impl<const CACHE: bool>(
+    p: &Problem,
+    initial: Option<&Solution>,
+    budget: &mut Budget,
+) -> Result<Option<Solution>, String> {
     validate(p)?;
     let mut incumbent = initial
         .map(|s| check(p, s).map(|v| (v, s.clone())))
         .transpose()?;
     let n = p.vessels.len();
     let profiles: Vec<_> = p.vessels.iter().map(undominated).collect();
+    let full_work: Option<Vec<Vec<_>>> = CACHE.then(|| {
+        p.vessels
+            .iter()
+            .map(|v| {
+                v.profiles
+                    .iter()
+                    .map(|profile| {
+                        let total = profile
+                            .iter()
+                            .try_fold(0_u128, |sum, &count| sum.checked_add(count as u128))?;
+                        let work = total.checked_mul(p.steps_per_shift as u128)?;
+                        (work <= 1_u128 << 53).then_some(work)
+                    })
+                    .collect()
+            })
+            .collect()
+    });
     let mut state = budget.seed();
     let mut iteration = 0;
     let mut last_improvement = 0;
@@ -287,7 +325,13 @@ pub fn solve(
         };
         let placed = removed.into_iter().all(|i| {
             if budget.tick() {
-                if let Some(a) = resources.choose(p, i, &profiles[i], time_bias) {
+                if let Some(a) = resources.choose::<CACHE>(
+                    p,
+                    i,
+                    &profiles[i],
+                    time_bias,
+                    full_work.as_ref().map(|work| work[i].as_slice()),
+                ) {
                     placements[i] = a;
                     resources.update(p, i, a, true);
                     return true;

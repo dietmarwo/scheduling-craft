@@ -295,7 +295,6 @@ struct PartialRoute {
     route: Route,
     end: f64,
     value: f64,
-    rank: f64,
 }
 
 fn fastest_legs(ship: &Ship) -> Vec<f64> {
@@ -320,8 +319,16 @@ fn extend_route(
 ) -> Vec<PartialRoute> {
     let call = ship.calls[j];
     let options = positions(p, call, ship.length, blockers);
-    let mut next: Vec<PartialRoute> = Vec::with_capacity(width + 1);
-    for partial in beam {
+    struct Proposal {
+        parent: usize,
+        visit: Visit,
+        speed: usize,
+        end: f64,
+        value: f64,
+        rank: f64,
+    }
+    let mut next: Vec<Proposal> = Vec::with_capacity(width + 1);
+    for (parent, partial) in beam.iter().enumerate() {
         let first = [SailOption {
             cost: 0.,
             duration: 0.,
@@ -365,16 +372,13 @@ fn extend_route(
                     }
                     next.remove(existing);
                 }
-                let mut route = partial.route.clone();
-                route.visits.push(Visit { position, start });
-                if j > 0 {
-                    route.speeds.push(speed);
-                }
                 let index = next.partition_point(|other| other.rank <= rank);
                 next.insert(
                     index,
-                    PartialRoute {
-                        route,
+                    Proposal {
+                        parent,
+                        visit: Visit { position, start },
+                        speed,
                         end,
                         value,
                         rank,
@@ -384,7 +388,20 @@ fn extend_route(
             }
         }
     }
-    next
+    next.into_iter()
+        .map(|proposal| {
+            let mut route = beam[proposal.parent].route.clone();
+            route.visits.push(proposal.visit);
+            if j > 0 {
+                route.speeds.push(proposal.speed);
+            }
+            PartialRoute {
+                route,
+                end: proposal.end,
+                value: proposal.value,
+            }
+        })
+        .collect()
 }
 
 fn insert_ship(

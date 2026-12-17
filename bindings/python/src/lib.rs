@@ -67,9 +67,40 @@ fn run_tardiness_beam(
     .map_err(|_| PyRuntimeError::new_err("native solver panicked, no solution returned"))?
     .map_err(PyValueError::new_err)
 }
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn run_pair(
+    py: Python<'_>,
+    model: &str,
+    action: &str,
+    request: &str,
+    seconds: f64,
+    setup: f64,
+    seed: u64,
+    max_moves: Option<u64>,
+    token: &Token,
+) -> PyResult<(String, u64, Option<f64>)> {
+    if !seconds.is_finite() || seconds < 0.0 || !setup.is_finite() || setup < 0.0 {
+        return Err(PyValueError::new_err("invalid seconds"));
+    }
+    let limits = scheduling_craft::PairLimits {
+        seconds,
+        setup,
+        limit: max_moves.unwrap_or(u64::MAX),
+        seed,
+        cancel: token.0.clone(),
+    };
+    py.detach(move || {
+        std::panic::catch_unwind(|| scheduling_craft::run_pair_json(model, action, request, limits))
+    })
+    .map_err(|_| PyRuntimeError::new_err("native solver panicked, no solution returned"))?
+    .map_err(PyValueError::new_err)
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Token>()?;
+    m.add_function(wrap_pyfunction!(run_pair, m)?)?;
     m.add_function(wrap_pyfunction!(run, m)?)?;
     m.add_function(wrap_pyfunction!(run_tardiness_beam, m)?)?;
     m.add("MODELS", MODELS.to_vec())?;

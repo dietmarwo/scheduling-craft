@@ -147,20 +147,32 @@ def _search(problem: Problem, action: str, initial: Solution | None, limits: Lim
         return item
 
     if limits.workers == 1:
-        items = [worker(0)]
-    else:
+        best = worker(0)
+        extra_moves, extra_first = 0, None
+    elif (problem.model == "peak_cost" and action != "construct") or not hasattr(_native, "run_pair"):
+        # Two independent searches are faster for peak cost than sharing the
+        # same decoded problem. A development build of the extension without
+        # the pair call also takes this path. Keep the stable worker order.
         with ThreadPoolExecutor(max_workers=2) as pool:
             items = list(pool.map(worker, (0, 1)))
 
-    def key(item: dict) -> tuple:
-        sol = item["solution"]
-        direction = -1 if problem.model == "tree_profit" else 1
-        return (direction * item["objective"] if sol is not None else float("inf"),
-                sol.get("makespan", 0) if sol else 0)
+        def key(item: dict) -> tuple:
+            sol = item["solution"]
+            direction = -1 if problem.model == "tree_profit" else 1
+            return (direction * item["objective"] if sol is not None else float("inf"),
+                    sol.get("makespan", 0) if sol else 0)
 
-    best = min(items, key=key)
-    first = (item["stats"]["first_feasible_seconds"] for item in items)
-    stats = Stats(moves=sum(item["stats"]["moves"] for item in items),
+        best, other = sorted(items, key=key)
+        extra_moves = other["stats"]["moves"]
+        extra_first = other["stats"]["first_feasible_seconds"]
+    else:
+        encoded, extra_moves, extra_first = _native.run_pair(
+            problem.model, action, request, search_seconds, perf_counter() - start,
+            limits.seed, limits.max_moves, token)
+        best = json.loads(encoded)
+
+    first = (best["stats"]["first_feasible_seconds"], extra_first)
+    stats = Stats(moves=best["stats"]["moves"] + extra_moves,
                   elapsed_seconds=perf_counter() - start,
                   first_feasible_seconds=min((x for x in first if x is not None), default=None),
                   improvements=best["stats"]["improvements"], seed=best["stats"]["seed"],

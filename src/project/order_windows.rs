@@ -188,10 +188,64 @@ impl Network {
         0.0
     }
 
-    fn maximize(&mut self, source: usize, sink: usize, budget: &Budget) -> bool {
-        let mut level = vec![usize::MAX; self.0.len()];
-        let mut cursor = vec![0; self.0.len()];
-        let mut queue = VecDeque::new();
+    // Before any flow is sent, the positive arcs are layered.
+    fn augment_initial(&mut self, source: usize, sink: usize, cursor: &mut [usize]) -> bool {
+        while let Some(&supply) = self.0[source].get(cursor[source]) {
+            let order = supply.to;
+            if supply.residual > 0.0 {
+                while let Some(&assignment) = self.0[order].get(cursor[order]) {
+                    let period = assignment.to;
+                    if assignment.residual > 0.0 && period < source {
+                        // Period-to-sink is the last arc. Other positive arcs now
+                        // lead back to orders and were inadmissible in the first BFS.
+                        let sink_arc = self.0[period].len() - 1;
+                        let outlet = self.0[period][sink_arc];
+                        if outlet.to == sink && outlet.residual > 0.0 {
+                            let flow = supply
+                                .residual
+                                .min(assignment.residual)
+                                .min(outlet.residual);
+                            self.0[period][sink_arc].residual -= flow;
+                            self.0[sink][outlet.reverse].residual += flow;
+                            self.0[order][cursor[order]].residual -= flow;
+                            self.0[period][assignment.reverse].residual += flow;
+                            self.0[source][cursor[source]].residual -= flow;
+                            self.0[order][supply.reverse].residual += flow;
+                            return true;
+                        }
+                    }
+                    cursor[order] += 1;
+                }
+            }
+            cursor[source] += 1;
+        }
+        false
+    }
+
+    fn maximize(
+        &mut self,
+        source: usize,
+        sink: usize,
+        budget: &Budget,
+        scratch: &mut FlowScratch,
+    ) -> bool {
+        let FlowScratch {
+            level,
+            cursor,
+            queue,
+        } = scratch;
+        level.resize(self.0.len(), usize::MAX);
+        cursor.resize(self.0.len(), 0);
+        queue.clear();
+        if budget.stopped() {
+            return false;
+        }
+        cursor.fill(0);
+        while self.augment_initial(source, sink, cursor) {
+            if budget.stopped() {
+                return false;
+            }
+        }
         loop {
             if budget.stopped() {
                 return false;
@@ -211,7 +265,7 @@ impl Network {
                 return true;
             }
             cursor.fill(0);
-            while self.augment(source, sink, f64::MAX, &level, &mut cursor) > 0.0 {
+            while self.augment(source, sink, f64::MAX, level, cursor) > 0.0 {
                 if budget.stopped() {
                     return false;
                 }
@@ -220,7 +274,37 @@ impl Network {
     }
 }
 
-fn regularize(p: &Problem, candidate: &mut Solution, budget: &Budget) {
+#[derive(Default)]
+struct FlowScratch {
+    level: Vec<usize>,
+    cursor: Vec<usize>,
+    queue: VecDeque<usize>,
+}
+
+struct RegularizeScratch {
+    net: Network,
+    flow: FlowScratch,
+    spare: Vec<f64>,
+    arcs: Vec<Vec<usize>>,
+}
+
+impl Default for RegularizeScratch {
+    fn default() -> Self {
+        Self {
+            net: Network(Vec::new()),
+            flow: FlowScratch::default(),
+            spare: Vec::new(),
+            arcs: Vec::new(),
+        }
+    }
+}
+
+fn regularize(
+    p: &Problem,
+    candidate: &mut Solution,
+    budget: &Budget,
+    scratch: &mut RegularizeScratch,
+) {
     if p.overtime_cost == 0.0 || budget.stopped() {
         return;
     }
@@ -228,36 +312,61 @@ fn regularize(p: &Problem, candidate: &mut Solution, budget: &Budget) {
     let orders = p.orders.len();
     let source = orders + periods;
     let sink = source + 1;
-    let mut net = Network(vec![Vec::new(); sink + 1]);
-    let mut spare = p.capacities.clone();
-    let mut arcs = Vec::with_capacity(orders);
+    let RegularizeScratch {
+        net,
+        flow,
+        spare,
+        arcs,
+    } = scratch;
+    net.0.resize_with(sink + 1, Vec::new);
+    net.0.iter_mut().for_each(Vec::clear);
+    spare.clone_from(&p.capacities);
+    arcs.resize_with(orders, Vec::new);
 
+    for (order, window) in p.orders.iter().zip(&candidate.windows) {
+        let lower = order.min_intensity * order.work;
+        for capacity in &mut spare[window.start..window.start + window.intensities.len()] {
+            *capacity -= lower;
+        }
+    }
     // The mandatory lower intensities are fixed. Every extra unit routed
     // into regular capacity avoids exactly one unit of overtime.
     for (i, (order, window)) in p.orders.iter().zip(&candidate.windows).enumerate() {
         let len = window.intensities.len();
-        let lower = order.min_intensity * order.work;
         let extra = (1.0 - len as f64 * order.min_intensity).max(0.0) * order.work;
         let limit = (order.max_intensity - order.min_intensity) * order.work;
-        net.edge(source, i, extra);
-        let mut order_arcs = Vec::with_capacity(len);
-        for (t, capacity) in spare.iter_mut().enumerate().skip(window.start).take(len) {
-            *capacity -= lower;
-            order_arcs.push(net.edge(i, orders + t, limit));
+        if extra > 0.0 {
+            net.edge(source, i, extra);
         }
-        arcs.push(order_arcs);
+        let order_arcs = &mut arcs[i];
+        order_arcs.clear();
+        order_arcs.reserve(len);
+        for (t, &capacity) in spare.iter().enumerate().skip(window.start).take(len) {
+            let arc = if extra > 0.0 && limit > 0.0 && capacity > 0.0 {
+                net.edge(i, orders + t, limit)
+            } else {
+                usize::MAX
+            };
+            order_arcs.push(arc);
+        }
     }
-    for (t, cap) in spare.into_iter().enumerate() {
-        net.edge(orders + t, sink, cap.max(0.0));
+    for (t, &cap) in spare.iter().enumerate() {
+        if cap > 0.0 {
+            net.edge(orders + t, sink, cap.max(0.0));
+        }
     }
-    if !net.maximize(source, sink, budget) {
+    if !net.maximize(source, sink, budget, flow) {
         return;
     }
     for (i, (order, window)) in p.orders.iter().zip(&mut candidate.windows).enumerate() {
         let mut total = 0.0;
         for (&arc, fraction) in arcs[i].iter().zip(&mut window.intensities) {
-            let edge = net.0[i][arc];
-            let flow = net.0[edge.to][edge.reverse].residual;
+            let flow = if arc == usize::MAX {
+                0.0
+            } else {
+                let edge = net.0[i][arc];
+                net.0[edge.to][edge.reverse].residual
+            };
             *fraction = order.min_intensity + flow / order.work;
             total += *fraction;
         }
@@ -294,6 +403,7 @@ fn place(p: &Problem, order: &Order, spare: &[f64], key: u64) -> Window {
         extra_prefix[t + 1] = extra_prefix[t] + (capacity - lower).clamp(0.0, extra);
     }
     let mut best = (f64::INFINITY, u64::MAX, order.release, min);
+    let mut best_key_ready = true;
     for len in min..=max {
         let needed = (order.work - len as f64 * lower).max(0.0);
         for start in order.release..=spare.len() - len {
@@ -302,9 +412,18 @@ fn place(p: &Problem, order: &Order, spare: &[f64], key: u64) -> Window {
                 + needed.min(extra_prefix[end] - extra_prefix[start]);
             let cost =
                 p.overtime_cost * (order.work - served).max(0.0) + tardiness(order, start, len);
-            let tie = mixed(key ^ ((start as u64) << 32) ^ len as u64);
-            if cost + EPS < best.0 || ((cost - best.0).abs() <= EPS && tie < best.1) {
-                best = (cost, tie, start, len);
+            if cost + EPS < best.0 {
+                best = (cost, 0, start, len);
+                best_key_ready = false;
+            } else if (cost - best.0).abs() <= EPS {
+                if !best_key_ready {
+                    best.1 = mixed(key ^ ((best.2 as u64) << 32) ^ best.3 as u64);
+                    best_key_ready = true;
+                }
+                let tie = mixed(key ^ ((start as u64) << 32) ^ len as u64);
+                if tie < best.1 {
+                    best = (cost, tie, start, len);
+                }
             }
         }
     }
@@ -358,7 +477,9 @@ pub fn solve(
         return Ok(Some(best));
     }
 
+    let mut flow = RegularizeScratch::default();
     let mut index: Vec<_> = (0..p.orders.len()).collect();
+    let mut keys = Vec::new();
     let mut candidate = best.clone();
     let mut round = 0u64;
     let mut stale = 0u64;
@@ -367,19 +488,20 @@ pub fn solve(
         if stale >= 5 {
             candidate = best.clone();
         }
-        index.sort_unstable_by_key(|&i| {
-            let order = &p.orders[i];
-            let (len, _) = lengths(order, p.capacities.len());
-            let slack = order
-                .due
-                .saturating_add(1)
-                .saturating_sub(order.release + len);
+        keys.clear();
+        keys.extend(p.orders.iter().enumerate().map(|(i, order)| {
             if round == 0 {
+                let (len, _) = lengths(order, p.capacities.len());
+                let slack = order
+                    .due
+                    .saturating_add(1)
+                    .saturating_sub(order.release + len);
                 (slack as u64, i as u64)
             } else {
                 (0, mixed(key ^ i as u64))
             }
-        });
+        }));
+        index.sort_unstable_by_key(|&i| keys[i]);
         let mut spare = p.capacities.clone();
         let drop = if round == 0 {
             index.len()
@@ -410,7 +532,7 @@ pub fn solve(
             candidate.windows[i] = place(p, order, &spare, key ^ i as u64);
             reserve(order, &candidate.windows[i], &mut spare, 1.0);
         }
-        regularize(p, &mut candidate, budget);
+        regularize(p, &mut candidate, budget, &mut flow);
         let cost = check(p, &candidate)?;
         if cost + EPS < best_cost {
             best_cost = cost;
@@ -429,6 +551,34 @@ pub fn solve(
 mod tests {
     use super::*;
 
+    #[test]
+    fn first_blocking_flow_leaves_reverse_paths_for_rerouting() {
+        let mut net = Network(vec![Vec::new(); 6]);
+        let source = 4;
+        let sink = 5;
+        net.edge(source, 0, 0.75);
+        let first = net.edge(0, 2, 0.75);
+        let alternate = net.edge(0, 3, 0.5);
+        net.edge(source, 1, 0.5);
+        let second = net.edge(1, 2, 0.5);
+        net.edge(2, sink, 0.75);
+        net.edge(3, sink, 0.5);
+
+        assert!(net.maximize(
+            source,
+            sink,
+            &Budget::new(1.0, 100, 17),
+            &mut FlowScratch::default(),
+        ));
+        let flow = |order: usize, arc: usize| {
+            let edge = net.0[order][arc];
+            net.0[edge.to][edge.reverse].residual
+        };
+        assert_eq!(flow(0, first), 0.25);
+        assert_eq!(flow(0, alternate), 0.5);
+        assert_eq!(flow(1, second), 0.5);
+    }
+
     fn example() -> Problem {
         Problem {
             capacities: vec![2.0, 6.0, 3.0],
@@ -441,6 +591,42 @@ mod tests {
                 min_intensity: 0.25,
                 max_intensity: 0.75,
             }],
+        }
+    }
+
+    #[test]
+    fn flow_reuse_discards_previous_arc_order_and_residuals() {
+        let mut p = example();
+        p.capacities = vec![1.0, 6.0, 1.0, 4.0];
+        p.orders.push(p.orders[0].clone());
+        let mut scratch = RegularizeScratch::default();
+        for round in 0..15 {
+            p.overtime_cost = if round % 3 == 2 { 0.0 } else { 1.0 };
+            let windows = vec![
+                Window {
+                    start: round % 3,
+                    intensities: vec![0.5, 0.5],
+                },
+                Window {
+                    start: round % 2,
+                    intensities: vec![0.25, 0.5, 0.25],
+                },
+            ];
+            let mut candidate = Solution { windows };
+            let mut expected = candidate.clone();
+            let budget = Budget::new(1.0, (round % 4 != 3) as u64, 41);
+            regularize(
+                &p,
+                &mut expected,
+                &budget,
+                &mut RegularizeScratch::default(),
+            );
+            regularize(&p, &mut candidate, &budget, &mut scratch);
+            assert_eq!(
+                serde_json::to_string(&candidate).unwrap(),
+                serde_json::to_string(&expected).unwrap()
+            );
+            assert_eq!(check(&p, &candidate), check(&p, &expected));
         }
     }
 
@@ -468,5 +654,26 @@ mod tests {
         assert_eq!(check(&p, &s).unwrap(), 5.0);
         s.windows[0].start = 1;
         assert!(check(&p, &s).is_err());
+    }
+
+    #[test]
+    fn exhausted_regular_capacity_preserves_overtime_fill() {
+        let mut p = example();
+        p.capacities.fill(0.);
+        let mut s = Solution {
+            windows: vec![Window {
+                start: 0,
+                intensities: vec![0.5, 0.5],
+            }],
+        };
+        let budget = Budget::new(1.0, 100, 1);
+        let mut scratch = RegularizeScratch::default();
+        regularize(&p, &mut s, &budget, &mut scratch);
+        assert_eq!(s.windows[0].intensities, vec![0.75, 0.25]);
+        assert_eq!(check(&p, &s), Ok(8.0));
+        p.capacities[1] = 6.0;
+        regularize(&p, &mut s, &budget, &mut scratch);
+        assert_eq!(s.windows[0].intensities, vec![0.25, 0.75]);
+        assert_eq!(check(&p, &s), Ok(2.0));
     }
 }

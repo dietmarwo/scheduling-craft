@@ -99,6 +99,7 @@ pub fn check(p: &Problem, s: &Solution) -> Result<f64, String> {
 struct Shop<'a> {
     times: Vec<Vec<u64>>,
     no_idle: &'a [bool],
+    ordinary: bool,
 }
 
 impl<'a> Shop<'a> {
@@ -108,6 +109,7 @@ impl<'a> Shop<'a> {
                 .map(|machine| p.processing_times.iter().map(|row| row[machine]).collect())
                 .collect(),
             no_idle: &p.no_idle,
+            ordinary: !p.no_idle.contains(&true),
         }
     }
 
@@ -166,6 +168,103 @@ impl<'a> Shop<'a> {
             row: vec![0; permutation.len() + 1],
         }
     }
+}
+
+fn insertion_scores<'a>(
+    shop: &Shop<'_>,
+    order: &[usize],
+    job: usize,
+    scratch: &'a mut ScoreScratch,
+) -> &'a [u64] {
+    let machines = shop.times.len();
+    let width = order.len() + 1;
+    let ScoreScratch {
+        finish,
+        head,
+        tail,
+        scores,
+    } = scratch;
+    finish.resize(machines * width, 0);
+    head.resize(width, 0);
+    head.fill(0);
+    for (machine, durations) in shop.times.iter().enumerate() {
+        let row = machine * width;
+        for (position, &existing) in order.iter().enumerate() {
+            let upstream = if machine == 0 {
+                0
+            } else {
+                finish[row + position - width]
+            };
+            finish[row + position] = upstream.max(head[position]) + durations[job];
+            head[position + 1] = head[position + 1].max(head[position]) + durations[existing];
+        }
+        let end = width - 1;
+        let upstream = if machine == 0 {
+            0
+        } else {
+            finish[row + end - width]
+        };
+        finish[row + end] = upstream.max(head[end]) + durations[job];
+    }
+    // Each head above reaches the point before the insertion. The reverse
+    // scan combines the inserted job's finish with the tail of the old order.
+    tail.resize(width, 0);
+    tail.fill(0);
+    scores.resize(width, 0);
+    scores.fill(0);
+    for (machine, durations) in shop.times.iter().enumerate().rev() {
+        let row = machine * width;
+        scores[width - 1] = scores[width - 1].max(finish[row + width - 1]);
+        for (position, &existing) in order.iter().enumerate().rev() {
+            tail[position] = tail[position].max(tail[position + 1]) + durations[existing];
+            scores[position] = scores[position].max(finish[row + position] + tail[position]);
+        }
+    }
+    scores
+}
+
+#[derive(Default)]
+struct ScoreScratch {
+    finish: Vec<u64>,
+    head: Vec<u64>,
+    tail: Vec<u64>,
+    scores: Vec<u64>,
+}
+
+fn no_idle_scores(shop: &Shop<'_>, order: &[usize], job: usize) -> Vec<u64> {
+    let n = order.len();
+    let mut scores = vec![0; n + 1];
+    let mut differences = vec![0_i128; n];
+    let mut suffix = vec![i128::MIN; n + 1];
+    for rows in shop.times.windows(2) {
+        let upstream = &rows[0];
+        let downstream = &rows[1];
+        let add_up = i128::from(upstream[job]);
+        let add_down = i128::from(downstream[job]);
+        let mut prefix_difference = 0;
+        for (k, &old) in order.iter().enumerate() {
+            differences[k] = prefix_difference + i128::from(upstream[old]);
+            prefix_difference = differences[k] - i128::from(downstream[old]);
+        }
+        for k in (0..n).rev() {
+            suffix[k] = suffix[k + 1].max(differences[k] + add_up - add_down);
+        }
+        let mut left = 0;
+        let mut difference = 0;
+        for k in 0..=n {
+            scores[k] += left.max(suffix[k]).max(difference + add_up) as u64;
+            if k < n {
+                left = left.max(differences[k]);
+                difference = differences[k] - i128::from(downstream[order[k]]);
+            }
+        }
+    }
+    let last = shop.times.last().unwrap();
+    let load = last[job] + order.iter().map(|&old| last[old]).sum::<u64>();
+    for score in &mut scores {
+        *score += load;
+    }
+    scores
 }
 
 struct Insertion {
@@ -252,24 +351,56 @@ fn insert_best(
     order: &mut Vec<usize>,
     job: usize,
     budget: &mut Budget,
+    scratch: &mut ScoreScratch,
 ) -> Option<u64> {
     if budget.stopped() {
         return None;
     }
-    let mut insertion = shop.insertion(order, job);
-    let mut best = None;
-    for position in 0..=order.len() {
-        if !budget.tick() {
-            break;
-        }
-        let score = insertion.score(shop, position);
-        if best.is_none_or(|(value, _)| score < value) {
-            best = Some((score, position));
-        }
-    }
-    let (score, position) = best?;
+    let (score, position) = if shop.ordinary {
+        let scores = insertion_scores(shop, order, job, scratch);
+        choose_position(order.len(), shop.times.len(), budget, |position| {
+            scores[position]
+        })
+    } else if shop.no_idle.iter().all(|&v| v) {
+        let scores = no_idle_scores(shop, order, job);
+        choose_position(order.len(), shop.times.len(), budget, |position| {
+            scores[position]
+        })
+    } else {
+        let mut insertion = shop.insertion(order, job);
+        choose_position(order.len(), shop.times.len(), budget, |position| {
+            insertion.score(shop, position)
+        })
+    }?;
     order.insert(position, job);
     Some(score)
+}
+
+fn choose_position(
+    jobs: usize,
+    machines: usize,
+    budget: &mut Budget,
+    mut score: impl FnMut(usize) -> u64,
+) -> Option<(u64, usize)> {
+    let mut best = None;
+    // Bound the work between clock reads, including on mixed no-idle rows.
+    let small = jobs <= 16 && machines <= 8;
+    let mut remaining = 0;
+    for position in 0..=jobs {
+        let available = if small {
+            budget.tick_small(&mut remaining)
+        } else {
+            budget.tick()
+        };
+        if !available {
+            break;
+        }
+        let value = score(position);
+        if best.is_none_or(|(previous, _)| value < previous) {
+            best = Some((value, position));
+        }
+    }
+    best
 }
 
 struct Random(u64);
@@ -333,6 +464,7 @@ pub fn solve(
 
     let jobs = p.processing_times.len();
     let shop = Shop::new(p);
+    let mut scratch = ScoreScratch::default();
     let seed = initial.map_or_else(|| (0..jobs).collect(), |s| s.permutation.clone());
     incumbent.consider(p, shop.earliest(&seed), budget)?;
     if budget.construct_only() || budget.stopped() {
@@ -357,7 +489,7 @@ pub fn solve(
     priority.sort_unstable_by_key(|&job| (Reverse(totals[job]), job));
     let mut order = Vec::with_capacity(jobs);
     for job in priority {
-        if insert_best(&shop, &mut order, job, budget).is_none() {
+        if insert_best(&shop, &mut order, job, budget, &mut scratch).is_none() {
             break;
         }
     }
@@ -390,7 +522,7 @@ pub fn solve(
         }
         let mut trial_score = 0;
         for job in removed {
-            let Some(score) = insert_best(&shop, &mut trial, job, budget) else {
+            let Some(score) = insert_best(&shop, &mut trial, job, budget, &mut scratch) else {
                 break;
             };
             trial_score = score;
@@ -546,14 +678,19 @@ mod tests {
             let mut order = Vec::new();
             for job in 0..jobs {
                 let mut insertion = shop.insertion(&order, job);
+                let mut scratch = ScoreScratch::default();
+                let batched = shop
+                    .ordinary
+                    .then(|| insertion_scores(&shop, &order, job, &mut scratch));
                 for position in 0..=order.len() {
                     let mut candidate = order.clone();
                     candidate.insert(position, job);
                     let full = shop.earliest(&candidate);
-                    assert_eq!(
-                        insertion.score(&shop, position),
-                        *full.completion_times.last().unwrap().last().unwrap()
-                    );
+                    let expected = *full.completion_times.last().unwrap().last().unwrap();
+                    assert_eq!(insertion.score(&shop, position), expected);
+                    if let Some(scores) = &batched {
+                        assert_eq!(scores[position], expected);
+                    }
                 }
                 order.insert(rng.index(order.len() + 1), job);
             }
@@ -636,5 +773,44 @@ mod tests {
         let answer = solve(&p, None, &mut construct).unwrap().unwrap();
         assert_eq!(check(&p, &answer), Ok(warm_value - 100.0));
         assert_eq!(construct.moves(), 1);
+    }
+
+    #[test]
+    fn batched_insertions_match_full_rows_at_every_position() {
+        let mut scratch = ScoreScratch::default();
+        for machines in [1, 2, 6] {
+            for idle in [true, false] {
+                let p = Problem {
+                    processing_times: (0..12)
+                        .map(|j| {
+                            (0..machines)
+                                .map(|m| ((j * 7 + m * 3) % 9) as u64)
+                                .collect()
+                        })
+                        .collect(),
+                    no_idle: vec![idle; machines],
+                };
+                let shop = Shop::new(&p);
+                for len in [11, 3, 0, 7, 1, 10] {
+                    let order: Vec<_> = (0..len).rev().collect();
+                    let scores = if idle {
+                        no_idle_scores(&shop, &order, 11)
+                    } else {
+                        insertion_scores(&shop, &order, 11, &mut scratch).to_vec()
+                    };
+                    for (at, actual) in scores.into_iter().enumerate() {
+                        let mut trial = order.clone();
+                        trial.insert(at, 11);
+                        // Partial permutations are valid construction states.
+                        let reference = shop.earliest(&trial);
+                        let last_row = reference.completion_times.last().unwrap();
+                        assert_eq!(last_row.last(), Some(&actual));
+                        if len == 11 {
+                            assert_eq!(checked_makespan(&p, &reference), Ok(actual));
+                        }
+                    }
+                }
+            }
+        }
     }
 }

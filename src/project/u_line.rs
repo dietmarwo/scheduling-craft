@@ -137,14 +137,27 @@ struct Split {
     attained: usize,
 }
 
+#[derive(Default)]
+struct PartitionScratch {
+    prefix: Vec<u64>,
+    states: Vec<[Split; 2]>,
+}
+
 // A linear extension remains feasible under any cut into consecutive, nonempty stations.
-fn partition(p: &Problem, order: &[usize], upper: u64, budget: &Budget) -> Option<Solution> {
+fn partition(
+    p: &Problem,
+    order: &[usize],
+    upper: u64,
+    budget: &Budget,
+    scratch: &mut PartitionScratch,
+) -> Option<Solution> {
     let n = order.len();
     let lower = p.cycle_time_lower_bound.unwrap_or(0);
     if upper < lower {
         return None;
     }
-    let mut prefix = vec![0_u64; n + 1];
+    let PartitionScratch { prefix, states } = scratch;
+    prefix.resize(n + 1, 0);
     for (i, &task) in order.iter().enumerate() {
         let setup = if i == 0 {
             0
@@ -163,15 +176,20 @@ fn partition(p: &Problem, order: &[usize], upper: u64, budget: &Budget) -> Optio
         start: 0,
         attained: 0,
     };
-    let mut states = vec![vec![[absent; 2]; n + 1]; p.stations + 1];
-    states[0][0][usize::from(lower == 0)] = empty;
+    let width = n + 1;
+    states.clear();
+    states.resize(width * (p.stations + 1), [absent; 2]);
+    states[0][usize::from(lower == 0)] = empty;
     for k in 0..p.stations {
         if budget.remaining() == 0.0 {
             return None;
         }
+        let final_layer = k + 1 == p.stations;
         let last = n - (p.stations - k - 1);
+        let (current, next) = states.split_at_mut((k + 1) * width);
+        let current = &current[k * width..];
         for i in k..last {
-            let prev = states[k][i];
+            let prev = current[i];
             if prev.iter().all(|s| s.score == absent.score) {
                 continue;
             }
@@ -187,7 +205,7 @@ fn partition(p: &Problem, order: &[usize], upper: u64, budget: &Budget) -> Optio
                 if within > upper {
                     break;
                 }
-                if k + 1 == p.stations && end < n {
+                if final_layer && end < n {
                     continue;
                 }
                 let time = within + u64::from(p.backward_setup_times[order[end - 1]][first]);
@@ -203,8 +221,8 @@ fn partition(p: &Problem, order: &[usize], upper: u64, budget: &Budget) -> Optio
                         prior.score.0.max(time),
                         prior.score.1.saturating_add(u128::from(time).pow(2)),
                     );
-                    if score < states[k + 1][end][new].score {
-                        states[k + 1][end][new] = Split {
+                    if score < next[end][new].score {
+                        next[end][new] = Split {
                             score,
                             start: i,
                             attained,
@@ -214,14 +232,14 @@ fn partition(p: &Problem, order: &[usize], upper: u64, budget: &Budget) -> Optio
             }
         }
     }
-    if states[p.stations][n][1].score == absent.score {
+    if states[p.stations * width + n][1].score == absent.score {
         return None;
     }
     let mut end = n;
     let mut attained = 1;
     let mut station_sequences = Vec::with_capacity(p.stations);
     for k in (1..=p.stations).rev() {
-        let split = states[k][end][attained];
+        let split = states[k * width + end][attained];
         station_sequences.push(order[split.start..end].to_vec());
         end = split.start;
         attained = split.attained;
@@ -400,6 +418,7 @@ pub fn solve(
         .as_ref()
         .map_or_else(|| g.order.clone(), |s| s.station_sequences.concat());
     let mut walk = best_score;
+    let mut scratch = PartitionScratch::default();
     for attempt in 0..200_000_usize {
         if best_score.0 == floor || (budget.construct_only() && best.is_some()) || !budget.tick() {
             break;
@@ -423,7 +442,7 @@ pub fn solve(
         } else {
             upper.min(walk.0)
         };
-        let Some(mut s) = partition(p, &candidate_order, limit, budget) else {
+        let Some(mut s) = partition(p, &candidate_order, limit, budget, &mut scratch) else {
             continue;
         };
         let mut value = score(p, &s);
@@ -459,6 +478,43 @@ pub fn solve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partition_reinitializes_attainment_states_and_reconstructs_stations() {
+        let mut p = Problem {
+            processing_times: vec![2, 1, 4, 2, 3],
+            stations: 3,
+            precedence: vec![],
+            forward_setup_times: (0..5)
+                .map(|i| (0..5).map(|j| (i + 2 * j) % 5).collect())
+                .collect(),
+            backward_setup_times: (0..5)
+                .map(|i| (0..5).map(|j| (2 * i + 3 * j) % 7).collect())
+                .collect(),
+            cycle_time_lower_bound: None,
+            cycle_time_upper_bound: None,
+        };
+        let order = [0, 1, 2, 3, 4];
+        let budget = Budget::new(1., 100, 41);
+        let mut scratch = PartitionScratch::default();
+        for (lower, upper) in [(3, 16), (12, 18), (17, 18), (0, 6), (5, 16)] {
+            p.cycle_time_lower_bound = Some(lower);
+            let expected = (1..order.len())
+                .flat_map(|a| (a + 1..order.len()).map(move |b| (a, b)))
+                .map(|(a, b)| Solution {
+                    station_sequences: vec![
+                        order[..a].to_vec(),
+                        order[a..b].to_vec(),
+                        order[b..].to_vec(),
+                    ],
+                })
+                .map(|witness| score(&p, &witness))
+                .filter(|&(peak, _)| lower <= peak && peak <= upper)
+                .min();
+            let actual = partition(&p, &order, upper, &budget, &mut scratch);
+            assert_eq!(actual.map(|witness| score(&p, &witness)), expected);
+        }
+    }
 
     #[test]
     fn directed_internal_and_return_setup() {

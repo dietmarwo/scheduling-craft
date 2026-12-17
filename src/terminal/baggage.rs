@@ -308,14 +308,19 @@ fn choose(
         } else {
             (advance(random) % 128) as f64 * 0.001
         };
+        let mut free_stations = stations;
+        let mut free_parking = c.parking;
+        let mut suffix_start = f.end;
         for start in (f.earliest..=upper).rev() {
             if budget.stopped() {
                 return None;
             }
-            if (start..f.end).any(|t| {
-                let row = usage.carousel[k][t];
-                row.stations + min > c.stations || row.parking + f.containers > c.parking
-            }) {
+            for row in &usage.carousel[k][start..suffix_start] {
+                free_stations = free_stations.min(c.stations - row.stations);
+                free_parking = free_parking.min(c.parking - row.parking);
+            }
+            suffix_start = start;
+            if free_stations < min || free_parking < f.containers {
                 break;
             }
             let alternative = if round == 0 {
@@ -327,7 +332,7 @@ fn choose(
                 if index == 1 && depletion == start {
                     continue;
                 }
-                for w in min..=stations {
+                for w in min..=free_stations {
                     if w % 32 == 0 && budget.stopped() {
                         return None;
                     }
@@ -383,6 +388,12 @@ fn choose(
                         best_score = value;
                         best = Some(a);
                     }
+                }
+                if free_stations < stations
+                    && free_stations.div_euclid(32) < stations.div_euclid(32)
+                    && budget.stopped()
+                {
+                    return None;
                 }
             }
         }

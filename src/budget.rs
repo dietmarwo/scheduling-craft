@@ -84,6 +84,28 @@ impl Budget {
     pub(crate) fn interrupted(&self) -> bool {
         self.cancel.cancelled() || self.remaining() <= 0.
     }
+    // Restrict amortization to bounded, cheap, non-blocking candidates. Always
+    // charge work and honor cancellation. Poll on the first work item and
+    // revert to full polling in the last two milliseconds.
+    #[inline]
+    pub(crate) fn tick_small(&mut self, remaining: &mut u8) -> bool {
+        if self.moves >= self.limit || self.cancel.cancelled() {
+            return false;
+        }
+        if *remaining == 0 {
+            let seconds = self.remaining();
+            if seconds <= 0.0 {
+                return false;
+            }
+            if seconds > 0.002 {
+                *remaining = 7;
+            }
+        } else {
+            *remaining -= 1;
+        }
+        self.moves += 1;
+        true
+    }
     #[cfg(feature = "lot-sizing-search")]
     pub(crate) fn remaining_moves(&self) -> u64 {
         self.limit.saturating_sub(self.moves)
@@ -146,5 +168,29 @@ impl Budget {
         } else {
             "completed"
         }
+    }
+}
+
+#[cfg(test)]
+mod small_ticks {
+    use super::*;
+
+    #[test]
+    fn polls_never_skip_work_limits_or_cancellation() {
+        let mut remaining = 0;
+        let mut budget = Budget::new(5.0, 3, 41);
+        assert!(budget.tick_small(&mut remaining));
+        assert!(budget.tick_small(&mut remaining));
+        assert!(budget.tick_small(&mut remaining));
+        assert!(!budget.tick_small(&mut remaining));
+        assert_eq!(budget.moves(), 3);
+        let cancellation = Cancellation::default();
+        let mut live = Budget::new(5.0, 100, 41).with_cancellation(cancellation.clone());
+        let mut remaining = 0;
+        assert!(live.tick_small(&mut remaining));
+        cancellation.cancel();
+        assert!(!live.tick_small(&mut remaining));
+        assert_eq!(live.moves(), 1);
+        assert!(!Budget::new(0.0, 100, 41).tick_small(&mut 0));
     }
 }

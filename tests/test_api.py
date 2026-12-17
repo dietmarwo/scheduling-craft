@@ -174,3 +174,29 @@ def test_cancellation_from_another_thread():
         timer.join()
     assert r.stop_reason == "cancelled"
     assert sc.check(p, r.solution).objective <= sc.check(p, start).objective
+
+
+@pytest.mark.parametrize("name", ("peak_cost", "tree_profit", "late_jobs"))
+def test_two_workers_keep_checked_winner_and_total_moves(name):
+    p = example(name)
+    seed = 71
+    other = (seed + 0x9E3779B97F4A7C15) % 2**64
+    limits = dict(seconds=5, max_moves=3000)
+    results = [sc.solve(p, limits=sc.Limits(seed=s, **limits)) for s in (seed, other)]
+    pair = sc.solve(p, limits=sc.Limits(workers=2, seed=seed, **limits))
+    direction = -1 if name == "tree_profit" else 1
+    best = min(results, key=lambda r: (direction * r.objective, r.solution.get("makespan", 0)))
+    assert pair.solution == best.solution
+    assert pair.objective == sc.check(p, pair.solution).objective == best.objective
+    assert pair.stats.seed == best.stats.seed
+    assert pair.stats.trace_hash == best.stats.trace_hash
+    assert pair.stats.moves == sum(r.stats.moves for r in results)
+    assert 0 <= pair.stats.first_feasible_seconds <= pair.stats.elapsed_seconds
+
+
+@pytest.mark.parametrize("name", ("tree_profit", "late_jobs"))
+def test_two_workers_without_native_pair_call(name, monkeypatch):
+    # A development build of the extension without the pair call falls back
+    # to two independent workers and keeps the same winner.
+    monkeypatch.delattr(sc._native, "run_pair")
+    test_two_workers_keep_checked_winner_and_total_moves(name)

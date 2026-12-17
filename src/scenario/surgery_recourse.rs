@@ -161,11 +161,19 @@ struct State {
     trace: Option<usize>,
 }
 
+#[derive(Default)]
+struct Frontier {
+    states: Vec<State>,
+    next: Vec<State>,
+    traces: Vec<(usize, Option<usize>)>,
+}
+
 fn knapsack<const WITNESS: bool>(
     p: &Problem,
     assigned: &[usize],
     durations: &[f64],
     capacity: f64,
+    scratch: &mut Frontier,
 ) -> Option<(f64, Vec<usize>)> {
     let total_value = assigned
         .iter()
@@ -179,12 +187,19 @@ fn knapsack<const WITNESS: bool>(
         };
         return Some((0.0, selected));
     }
-    let mut states = vec![State {
+    let Frontier {
+        states,
+        next,
+        traces,
+    } = scratch;
+    states.clear();
+    next.clear();
+    traces.clear();
+    states.push(State {
         duration: 0.0,
         kept: 0.0,
         trace: None,
-    }];
-    let mut traces = Vec::new();
+    });
     for &j in assigned {
         let duration = durations[j];
         let value = p.patients[j].cancellation_cost;
@@ -196,7 +211,8 @@ fn knapsack<const WITNESS: bool>(
             .take_while(|state| state.duration + duration <= capacity + EPS)
             .peekable();
         let mut previous = states.iter().peekable();
-        let mut next = Vec::with_capacity(states.len());
+        next.clear();
+        next.reserve(states.len());
         let mut best = -1.0;
         while previous.peek().is_some() || additions.peek().is_some() {
             let take = match (previous.peek(), additions.peek()) {
@@ -229,7 +245,7 @@ fn knapsack<const WITNESS: bool>(
         if next.len() > 100_000 || traces.len() > 1_000_000 {
             return None;
         }
-        states = next;
+        std::mem::swap(states, next);
     }
     let best = states.last().unwrap();
     let mut selected = Vec::new();
@@ -249,6 +265,7 @@ fn witness(p: &Problem, suites: &[usize], bins: &[Vec<usize>]) -> Option<Solutio
         assignment: vec![None; p.patients.len()],
         performed: vec![vec![false; p.patients.len()]; p.scenarios.len()],
     };
+    let mut scratch = Frontier::default();
     for (r, patients) in bins.iter().enumerate() {
         if patients.is_empty() {
             continue;
@@ -260,7 +277,13 @@ fn witness(p: &Problem, suites: &[usize], bins: &[Vec<usize>]) -> Option<Solutio
             solution.assignment[j] = Some(r);
         }
         for (durations, row) in p.scenarios.iter().zip(&mut solution.performed) {
-            let (_, keep) = knapsack::<true>(p, patients, durations, p.suites[suite].capacity)?;
+            let (_, keep) = knapsack::<true>(
+                p,
+                patients,
+                durations,
+                p.suites[suite].capacity,
+                &mut scratch,
+            )?;
             for j in keep {
                 row[j] = true;
             }
@@ -279,8 +302,10 @@ fn room_cost(p: &Problem, capacity: f64, patients: &[usize], cache: &mut Cache) 
     if let Some(&cached) = cache.get(&key) {
         return Some(cached);
     }
+    let mut scratch = Frontier::default();
     let cancellations = p.scenarios.iter().try_fold(0.0, |total, durations| {
-        knapsack::<false>(p, patients, durations, capacity).map(|(cost, _)| total + cost)
+        knapsack::<false>(p, patients, durations, capacity, &mut scratch)
+            .map(|(cost, _)| total + cost)
     })? / p.scenarios.len() as f64;
     if cache.len() < 50_000 {
         cache.insert(key, cancellations);
@@ -513,6 +538,38 @@ pub fn solve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reused_frontier_resets_witness_trace_and_cost() {
+        let mut p = example();
+        let mut reused = Frontier::default();
+        for zero in [false, true] {
+            if zero {
+                p.patients[0].cancellation_cost = 0.0;
+            }
+            for durations in [
+                [2.5, 2.5],
+                [2.5, 2.5 + EPS / 2.0],
+                [2.5, 2.5 + 2.0 * EPS],
+                [0.0, 8.0],
+            ] {
+                for assigned in [&[0, 1][..], &[1, 0][..], &[1][..], &[][..]] {
+                    let witness =
+                        knapsack::<true>(&p, assigned, &durations, 5.0, &mut Frontier::default());
+                    assert_eq!(
+                        witness,
+                        knapsack::<true>(&p, assigned, &durations, 5.0, &mut reused)
+                    );
+                    let cost =
+                        knapsack::<false>(&p, assigned, &durations, 5.0, &mut Frontier::default());
+                    assert_eq!(
+                        cost,
+                        knapsack::<false>(&p, assigned, &durations, 5.0, &mut reused)
+                    );
+                }
+            }
+        }
+    }
 
     fn example() -> Problem {
         Problem {

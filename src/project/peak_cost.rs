@@ -104,6 +104,7 @@ struct Profile {
     loads: Vec<Vec<u64>>,
     horizon: usize,
     scales: Vec<f64>,
+    blocks: Option<(usize, Vec<Vec<u64>>)>,
 }
 
 impl Profile {
@@ -112,6 +113,13 @@ impl Profile {
             loads: vec![vec![0; horizon]; p.costs.len()],
             horizon,
             scales: scales.to_vec(),
+            blocks: (horizon >= 512).then(|| {
+                const BLOCK_WIDTH: usize = 64;
+                (
+                    BLOCK_WIDTH,
+                    vec![vec![0; horizon.div_ceil(BLOCK_WIDTH)]; p.costs.len()],
+                )
+            }),
         };
         for (i, &start) in starts.iter().enumerate() {
             profile.shift(p, i, start, true);
@@ -121,7 +129,7 @@ impl Profile {
 
     fn shift(&mut self, p: &Problem, i: usize, start: i64, add: bool) {
         let span = start as usize..(start + p.durations[i]) as usize;
-        for (load, &q) in self.loads.iter_mut().zip(&p.demands[i]) {
+        for (k, (load, &q)) in self.loads.iter_mut().zip(&p.demands[i]).enumerate() {
             if q != 0 {
                 for u in &mut load[span.clone()] {
                     if add {
@@ -130,13 +138,39 @@ impl Profile {
                         *u -= q;
                     }
                 }
+                if let Some((width, summary)) = self.blocks.as_mut().filter(|_| !span.is_empty()) {
+                    let width = *width;
+                    let (low, high) = (span.start / width, (span.end - 1) / width);
+                    for (block, peak) in summary[k].iter_mut().enumerate().take(high + 1).skip(low)
+                    {
+                        let first = block * width;
+                        let end = (first + width).min(load.len());
+                        // A full block changes uniformly. A partial removal can
+                        // expose a peak anywhere in the block.
+                        if span.start <= first && end <= span.end {
+                            if add {
+                                *peak += q;
+                            } else {
+                                *peak -= q;
+                            }
+                        } else if add {
+                            let changed = &load[first.max(span.start)..end.min(span.end)];
+                            *peak = (*peak).max(changed.iter().copied().max().unwrap());
+                        } else {
+                            *peak = load[first..end].iter().copied().max().unwrap();
+                        }
+                    }
+                }
             }
         }
     }
 
     fn peaks(&self) -> Vec<u64> {
-        self.loads
-            .iter()
+        let rows = self
+            .blocks
+            .as_ref()
+            .map_or(&self.loads, |(_, blocks)| blocks);
+        rows.iter()
             .map(|load| load.iter().copied().max().unwrap_or(0))
             .collect()
     }
@@ -408,6 +442,28 @@ mod tests {
                     .collect();
                 assert_eq!(peaks(&p, &starts), expected);
             }
+        }
+    }
+
+    #[test]
+    fn profile_blocks_match_sparse_peaks_after_moves() {
+        let mut p = fixture();
+        p.deadline = 517;
+        p.durations[1] = 130;
+        p.durations[2] = 66;
+        p.demands[1] = vec![5, 0];
+        p.demands[2] = vec![5, 0];
+        let mut starts = vec![0, 61, 110, 517];
+        let mut profile = Profile::new(&p, &starts, p.deadline as usize, &[1., 1.]);
+        assert_eq!(profile.peaks(), vec![10, 0]);
+        for (task, target) in [(1, 387), (2, 0), (1, 64), (2, 95), (1, 240)] {
+            let mut without = p.clone();
+            without.durations[task] = 0;
+            profile.shift(&p, task, starts[task], false);
+            assert_eq!(profile.peaks(), peaks(&without, &starts));
+            starts[task] = target;
+            profile.shift(&p, task, target, true);
+            assert_eq!(profile.peaks(), peaks(&p, &starts));
         }
     }
 

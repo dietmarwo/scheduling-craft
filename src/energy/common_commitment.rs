@@ -249,11 +249,35 @@ fn maximum_profile(u: &Unit, path: &[bool]) -> Option<Vec<f64>> {
     Some(power)
 }
 
+struct UnitProfiles {
+    maximum: Vec<f64>,
+    available: Vec<f64>,
+    minimum: Vec<f64>,
+}
+
+impl UnitProfiles {
+    fn build(unit: &Unit, on: &[bool]) -> Option<Self> {
+        fixed_cost(unit, on).ok()?;
+        Some(Self {
+            maximum: maximum_profile(unit, on)?,
+            available: on
+                .iter()
+                .map(|&on| if on { unit.max_power } else { 0.0 })
+                .collect(),
+            minimum: on
+                .iter()
+                .map(|&on| if on { unit.min_power } else { 0.0 })
+                .collect(),
+        })
+    }
+}
+
 struct Commitment<'a> {
     problem: &'a Problem,
     merit: Vec<usize>,
     max_demand: Vec<f64>,
     max_requirement: Vec<f64>,
+    period_orders: Vec<Vec<usize>>,
 }
 
 impl<'a> Commitment<'a> {
@@ -273,7 +297,19 @@ impl<'a> Commitment<'a> {
                 max_requirement[t] = max_requirement[t].max(s.demand[t] + s.reserve[t]);
             }
         }
+        let period_orders = {
+            problem
+                .scenarios
+                .iter()
+                .map(|scenario| {
+                    let mut order: Vec<_> = (0..periods).collect();
+                    order.sort_by(|a, b| scenario.demand[*b].total_cmp(&scenario.demand[*a]));
+                    order
+                })
+                .collect()
+        };
         Self {
+            period_orders,
             problem,
             merit,
             max_demand,
@@ -281,58 +317,55 @@ impl<'a> Commitment<'a> {
         }
     }
 
-    fn dispatch(&self, on: &[Vec<bool>], budget: &Budget, allow_stop: bool) -> Option<Solution> {
+    fn profiles(&self, on: &[Vec<bool>]) -> Option<Vec<UnitProfiles>> {
+        self.problem
+            .units
+            .iter()
+            .zip(on)
+            .map(|(u, path)| UnitProfiles::build(u, path))
+            .collect()
+    }
+
+    fn dispatch(
+        &self,
+        on: &[Vec<bool>],
+        budget: &Budget,
+        allow_stop: bool,
+        profiles: &[UnitProfiles],
+    ) -> Option<Solution> {
         let periods = self.max_demand.len();
         let units = &self.problem.units;
-        let mut maximum = Vec::with_capacity(units.len());
-        let mut available = Vec::with_capacity(units.len());
-        let mut minimum = Vec::with_capacity(units.len());
-        for (u, path) in units.iter().zip(on) {
-            fixed_cost(u, path).ok()?;
-            maximum.push(maximum_profile(u, path)?);
-            available.push(
-                path.iter()
-                    .map(|on| if *on { u.max_power } else { 0.0 })
-                    .collect::<Vec<_>>(),
-            );
-            minimum.push(
-                path.iter()
-                    .map(|on| if *on { u.min_power } else { 0.0 })
-                    .collect::<Vec<_>>(),
-            );
-        }
         for t in 0..periods {
-            if maximum.iter().map(|row| row[t]).sum::<f64>() < self.max_demand[t] - TOL
-                || available.iter().map(|row| row[t]).sum::<f64>() < self.max_requirement[t] - TOL
+            if profiles.iter().map(|row| row.maximum[t]).sum::<f64>() < self.max_demand[t] - TOL
+                || profiles.iter().map(|row| row.available[t]).sum::<f64>()
+                    < self.max_requirement[t] - TOL
             {
                 return None;
             }
         }
 
         let mut production = Vec::with_capacity(self.problem.scenarios.len());
-        for s in &self.problem.scenarios {
+        for (scenario_index, s) in self.problem.scenarios.iter().enumerate() {
             if allow_stop && budget.stopped() {
                 return None;
             }
-            let mut power = minimum.clone();
+            let mut power: Vec<_> = profiles.iter().map(|row| row.minimum.clone()).collect();
             let mut delivered = vec![0.0; periods];
             for (i, u) in units.iter().enumerate() {
                 if u.variable_cost < 0.0 {
-                    power[i].clone_from(&maximum[i]);
+                    power[i].clone_from(&profiles[i].maximum);
                 }
                 for (total, level) in delivered.iter_mut().zip(&power[i]) {
                     *total += level;
                 }
             }
-            let mut period_order = (0..periods).collect::<Vec<_>>();
-            period_order.sort_by(|a, b| s.demand[*b].total_cmp(&s.demand[*a]));
-            for t in period_order {
+            for &t in &self.period_orders[scenario_index] {
                 for &i in &self.merit {
                     let deficit = s.demand[t] - delivered[t];
                     if deficit <= TOL {
                         break;
                     }
-                    let raise = (maximum[i][t] - power[i][t]).min(deficit);
+                    let raise = (profiles[i].maximum[t] - power[i][t]).min(deficit);
                     if raise <= TOL {
                         continue;
                     }
@@ -370,7 +403,10 @@ impl<'a> Commitment<'a> {
         Some(Solution {
             on: on.to_vec(),
             production,
-            capacity: vec![available; self.problem.scenarios.len()],
+            capacity: vec![
+                profiles.iter().map(|row| row.available.clone()).collect();
+                self.problem.scenarios.len()
+            ],
         })
     }
 }
@@ -387,7 +423,10 @@ pub fn solve(
         .iter()
         .map(|u| vec![u.startup_ramp >= u.min_power; periods])
         .collect::<Vec<_>>();
-    let mut candidate = model.dispatch(&on, budget, false);
+    let mut profiles = model.profiles(&on);
+    let mut candidate = profiles
+        .as_ref()
+        .and_then(|rows| model.dispatch(&on, budget, false, rows));
     let mut value = candidate
         .as_ref()
         .map(|s| check(p, s))
@@ -398,7 +437,10 @@ pub fn solve(
         if incumbent <= value {
             candidate = Some(start.clone());
             value = incumbent;
-            on.clone_from(&start.on);
+            if on != start.on {
+                on.clone_from(&start.on);
+                profiles = None;
+            }
         }
     }
     let Some(mut best) = candidate else {
@@ -409,6 +451,9 @@ pub fn solve(
         return Ok(Some(best));
     }
 
+    if profiles.is_none() {
+        profiles = model.profiles(&on);
+    }
     let mut order = (0..p.units.len()).collect::<Vec<_>>();
     order.sort_unstable_by(|a, b| {
         let cost = |i: usize| {
@@ -425,14 +470,38 @@ pub fn solve(
                 let end = (begin + length).min(periods);
                 let next_on = !on[i][begin..end].iter().any(|state| *state);
                 on[i][begin..end].fill(next_on);
-                if let Some(next) = model.dispatch(&on, budget, true) {
+                let rebuilt;
+                let mut saved = None;
+                let next = if let Some(rows) = &mut profiles {
+                    rebuilt = None;
+                    if let Some(dirty) = UnitProfiles::build(&p.units[i], &on[i]) {
+                        saved = Some(std::mem::replace(&mut rows[i], dirty));
+                        model.dispatch(&on, budget, true, rows)
+                    } else {
+                        None
+                    }
+                } else {
+                    // A checked warm start may pass audit within tolerance even
+                    // when the exact dispatch profiles cannot represent it.
+                    rebuilt = model.profiles(&on);
+                    rebuilt
+                        .as_ref()
+                        .and_then(|rows| model.dispatch(&on, budget, true, rows))
+                };
+                if let Some(next) = next {
                     let cost = check(p, &next)?;
                     if cost + TOL < value {
                         budget.record(cost);
                         value = cost;
                         best = next;
+                        if rebuilt.is_some() {
+                            profiles = rebuilt;
+                        }
                         continue;
                     }
+                }
+                if let Some(saved) = saved {
+                    profiles.as_mut().unwrap()[i] = saved;
                 }
                 on[i][begin..end].copy_from_slice(&best.on[i][begin..end]);
             }
@@ -473,6 +542,17 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn scenario_order_keeps_equal_demand_in_period_order() {
+        let mut p = problem();
+        p.scenarios[0].demand = vec![2.0, 5.0, 2.0, 5.0];
+        p.scenarios[0].reserve = vec![0.0; 4];
+        p.scenarios[1].demand = vec![9.0, 3.0, 3.0, 9.0];
+        p.scenarios[1].reserve = vec![0.0; 4];
+        let model = Commitment::new(&p);
+        assert_eq!(model.period_orders, [vec![1, 3, 0, 2], vec![0, 3, 1, 2]]);
     }
 
     #[test]
