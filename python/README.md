@@ -6,13 +6,13 @@ This is an alpha release. Each model supports the specific assumptions in its gu
 
 ## Native search selection
 
-For a local build of this revision, `scheduling_craft.native_searches()` returns
+From 0.2.0 on, `scheduling_craft.native_searches()` returns
 the optional Rust searches compiled into the extension. Model support and
 search eligibility are distinct. An input outside a search's size limits
 uses the general solver. Work counts and solution traces can change when
 a search is enabled. Keep the package version and the compiled feature list
-with benchmark results. For earlier packages, including the published
-0.1.1 release, this query is unavailable.
+with benchmark results. For earlier packages, including 0.1.1, this
+query is unavailable.
 
 
 ## Install

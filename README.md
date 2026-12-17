@@ -74,7 +74,7 @@ Prebuilt wheels on [PyPI](https://pypi.org/project/scheduling-craft/) cover CPyt
 python -m pip install scheduling-craft
 ```
 
-Pin the version (`scheduling-craft==0.1.1`) for reproducible runs; the API can still change before 1.0. To build from the repository root instead, use CPython 3.10 or newer, a C linker and recent stable Rust (tested with 1.90 and 1.97):
+Pin the version (`scheduling-craft==0.2.0`) for reproducible runs; the API can still change before 1.0. To build from the repository root instead, use CPython 3.10 or newer, a C linker and recent stable Rust (tested with 1.90 and 1.97):
 
 ```sh
 python -m pip install .
@@ -134,7 +134,7 @@ The CLI reads one JSON object with `problem` and optional `solution` on standard
 ## Optional native scheduling searches
 
 The Python build selects twelve searches explicitly in `pyproject.toml`. The
-published 0.1.1 wheels predate this change. For a build from this tree, inspect
+wheels contain them from 0.2.0 on; the 0.1.1 wheels have none. Inspect
 `scheduling_craft.native_searches()` to see which searches were compiled.
 A search may skip inputs outside its supported range or return to the ordinary
 solver when the budget runs out. The function reports compiled options only.
