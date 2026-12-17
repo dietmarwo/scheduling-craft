@@ -62,3 +62,6 @@ pub mod terminal {
 }
 mod interface;
 pub use interface::{run_json, MODELS};
+
+#[doc(hidden)]
+pub use interface::{run_pair_json, PairLimits};

@@ -110,6 +110,13 @@ struct State {
     predecessor: Option<usize>,
 }
 
+fn state_order(a: &State, b: &State) -> std::cmp::Ordering {
+    a.finish
+        .total_cmp(&b.finish)
+        .then(b.weight.total_cmp(&a.weight))
+        .then(a.predecessor.cmp(&b.predecessor))
+}
+
 // Relax the single-machine subset problem by capping its Pareto frontier.
 // For small frontiers this is exact. Time remains fractional throughout.
 fn knapsack(
@@ -125,38 +132,54 @@ fn knapsack(
         predecessor: None,
     }];
     let mut paths = Vec::new();
+    let mut shifted = Vec::new();
+    let mut merged = Vec::new();
+
     for &job in jobs {
         if !budget.tick() {
             return None;
         }
         let length = duration(&p.processing_times, job, machine);
-        let mut candidates = frontier.clone();
+        shifted.clear();
         for state in &frontier {
             let finish = state.finish + length;
             if on_time(finish, p.due_dates[job]) {
                 let predecessor = Some(paths.len());
                 paths.push((job, state.predecessor));
-                candidates.push(State {
+                shifted.push(State {
                     finish,
                     weight: state.weight + p.weights[job],
                     predecessor,
                 });
             }
         }
-        candidates.sort_unstable_by(|a, b| {
-            a.finish
-                .total_cmp(&b.finish)
-                .then(b.weight.total_cmp(&a.weight))
-                .then(a.predecessor.cmp(&b.predecessor))
-        });
-        let mut weight = -1.0;
-        frontier.clear();
-        for state in candidates {
-            if state.weight > weight {
-                weight = state.weight;
-                frontier.push(state);
+        // Rounding can give distinct original finishes the same shifted finish.
+        for run in shifted.chunk_by_mut(|a, b| a.finish.total_cmp(&b.finish).is_eq()) {
+            if run.len() > 1 {
+                run.sort_unstable_by(state_order);
             }
         }
+        merged.clear();
+        let (mut left, mut right) = (0, 0);
+        let mut weight = -1.0;
+        while left < frontier.len() || right < shifted.len() {
+            let state = if right == shifted.len()
+                || (left < frontier.len() && state_order(&frontier[left], &shifted[right]).is_le())
+            {
+                let state = frontier[left];
+                left += 1;
+                state
+            } else {
+                let state = shifted[right];
+                right += 1;
+                state
+            };
+            if state.weight > weight {
+                weight = state.weight;
+                merged.push(state);
+            }
+        }
+        std::mem::swap(&mut frontier, &mut merged);
         // Keep the lightest and heaviest states along with evenly spaced
         // alternatives in the order of increasing finish and saved weight.
         if frontier.len() > MAX_STATES {
@@ -373,6 +396,18 @@ pub fn solve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merged_frontier_obeys_large_rounded_finish_ties() {
+        let p = Problem {
+            machines: 1,
+            processing_times: vec![vec![0.25], vec![0.5], vec![2.0_f64.powi(52)]],
+            weights: vec![1., 2., 5.],
+            due_dates: vec![0.5, 0.5, 2.0_f64.powi(52)],
+        };
+        let mut budget = Budget::new(5., 10, 17);
+        assert_eq!(knapsack(&p, &[0, 1, 2], 0, &mut budget), Some(vec![1, 2]));
+    }
 
     fn brute_force(p: &Problem) -> f64 {
         fn visit(p: &Problem, prefix: &mut Vec<usize>, used: u32, best: &mut f64) {

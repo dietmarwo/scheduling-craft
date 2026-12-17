@@ -228,12 +228,62 @@ struct Label {
     parent: Option<(usize, usize)>,
 }
 
+type Predecessors = Vec<Vec<(usize, bool)>>;
+
+fn predecessors(p: &Problem, ordered: &[usize], budget: &Budget) -> Option<Predecessors> {
+    const MAX_ARCS: usize = 1_000_000;
+    if budget.stopped() || ordered.len() > 25_000 || p.stations > ordered.len().saturating_mul(8) {
+        return None;
+    }
+    let mut remaining_arcs = MAX_ARCS;
+    let mut arrivals = vec![Vec::new(); p.stations];
+    let mut incoming = vec![Vec::new(); p.stations];
+    for (rank, &id) in ordered.iter().enumerate() {
+        let task = &p.tasks[id];
+        arrivals[task.arrival_station].push((task.arrival, rank, id));
+    }
+    for station in &mut arrivals {
+        station.sort_unstable();
+    }
+    for taxi in &p.taxis {
+        if taxi.from != taxi.to {
+            incoming[taxi.to].push((taxi.from, taxi.minutes));
+        }
+    }
+    let mut graph = vec![Vec::new(); p.tasks.len()];
+    for &id in ordered {
+        if budget.interrupted() {
+            return None;
+        }
+        let task = &p.tasks[id];
+        let station = task.departure_station;
+        let mut arcs = Vec::new();
+        let direct = (station, p.minimum_connection);
+        for (from, delay) in std::iter::once(direct).chain(incoming[station].iter().copied()) {
+            if let Some(latest) = task.departure.checked_sub(delay) {
+                let ready = &arrivals[from];
+                let count = ready.partition_point(|&(time, _, _)| time <= latest);
+                remaining_arcs = remaining_arcs.checked_sub(count)?;
+                arcs.extend(
+                    ready[..count]
+                        .iter()
+                        .map(|&(_, rank, before)| (rank, before, from != station)),
+                );
+            }
+        }
+        arcs.sort_unstable_by_key(|&(rank, _, _)| rank);
+        graph[id].extend(arcs.into_iter().map(|(_, before, taxi)| (before, taxi)));
+    }
+    Some(graph)
+}
+
 // The exact original route is compared separately. The ordinary changed-route
 // cost has only two future-equivalent states at any task: taxi used or unused.
 fn price(
     p: &Problem,
     d: &Duty,
     ordered: &[usize],
+    predecessors: Option<&Predecessors>,
     rewards: &[f64],
     budget: &mut Budget,
 ) -> Option<Completion> {
@@ -253,6 +303,13 @@ fn price(
         .copied()
         .filter(|&i| p.tasks[i].arrival <= d.latest_end && drive(d, &p.tasks[i]))
         .collect();
+    let feasible_index = predecessors.map(|_| {
+        let mut index = vec![usize::MAX; p.tasks.len()];
+        for (i, &id) in feasible.iter().enumerate() {
+            index[id] = i;
+        }
+        index
+    });
     let mut labels = vec![[None::<Label>; 2]; feasible.len()];
     let mut endpoint = None;
     for (j, &id) in feasible.iter().enumerate() {
@@ -271,20 +328,7 @@ fn price(
                 parent: None,
             });
         }
-        for (i, &before) in feasible[..j].iter().enumerate() {
-            if labels[i].iter().all(Option::is_none) {
-                continue;
-            }
-            let prev = &p.tasks[before];
-            let Some(taxi) = connect(
-                p,
-                prev.arrival_station,
-                prev.arrival,
-                t,
-                p.minimum_connection,
-            ) else {
-                continue;
-            };
+        let relax = |labels: &mut [[Option<Label>; 2]], i: usize, before: usize, taxi: bool| {
             let transfer = if d.original_tasks.windows(2).any(|pair| pair == [before, id]) {
                 0.0
             } else {
@@ -300,6 +344,30 @@ fn price(
                             parent: Some((i, state)),
                         });
                     }
+                }
+            }
+        };
+        if let (Some(graph), Some(index)) = (predecessors, &feasible_index) {
+            for &(before, taxi) in &graph[id] {
+                let i = index[before];
+                if i != usize::MAX && labels[i].iter().any(Option::is_some) {
+                    relax(&mut labels, i, before, taxi);
+                }
+            }
+        } else {
+            for (i, &before) in feasible[..j].iter().enumerate() {
+                if labels[i].iter().all(Option::is_none) {
+                    continue;
+                }
+                let prev = &p.tasks[before];
+                if let Some(taxi) = connect(
+                    p,
+                    prev.arrival_station,
+                    prev.arrival,
+                    t,
+                    p.minimum_connection,
+                ) {
+                    relax(&mut labels, i, before, taxi);
                 }
             }
         }
@@ -343,6 +411,8 @@ pub fn solve(
 ) -> Result<Option<Solution>, String> {
     let mut ordered: Vec<_> = (0..p.tasks.len()).collect();
     ordered.sort_by_key(|&i| (p.tasks[i].departure, i));
+    let indexed = ordered.len() >= 32;
+    let graph = std::cell::OnceCell::new();
     let mut answer = match initial {
         Some(s) => s.clone(),
         None => {
@@ -351,10 +421,12 @@ pub fn solve(
             for duty in &p.duties {
                 let original = completion(p, duty, &duty.original_tasks);
                 let empty = completion(p, duty, &[]);
-                let Some(c) = original
-                    .or(empty)
-                    .or_else(|| price(p, duty, &ordered, &zero_rewards, budget))
-                else {
+                let Some(c) = original.or(empty).or_else(|| {
+                    let incoming = indexed
+                        .then(|| graph.get_or_init(|| predecessors(p, &ordered, budget)))
+                        .and_then(Option::as_ref);
+                    price(p, duty, &ordered, incoming, &zero_rewards, budget)
+                }) else {
                     return Ok(None);
                 };
                 completions.push(c);
@@ -367,6 +439,9 @@ pub fn solve(
     if budget.construct_only() {
         return Ok(Some(answer));
     }
+    let incoming = indexed
+        .then(|| graph.get_or_init(|| predecessors(p, &ordered, budget)))
+        .and_then(Option::as_ref);
     let mut counts = vec![0; p.tasks.len()];
     for c in &answer.completions {
         for &id in &c.tasks {
@@ -397,7 +472,7 @@ pub fn solve(
                     0.0
                 };
             }
-            if let Some(next) = price(p, duty, &ordered, &rewards, budget) {
+            if let Some(next) = price(p, duty, &ordered, incoming, &rewards, budget) {
                 let reduced = |c: &Completion| {
                     route_cost(p, duty, c) - c.tasks.iter().map(|&j| rewards[j]).sum::<f64>()
                 };
@@ -532,10 +607,69 @@ mod tests {
                 })
                 .fold(f64::INFINITY, f64::min);
             let mut budget = Budget::new(1.0, 100, 42);
-            let actual = price(&p, duty, &order, &rewards, &mut budget)
+            let actual = price(&p, duty, &order, None, &rewards, &mut budget)
                 .map(value)
                 .unwrap_or(f64::INFINITY);
             assert_eq!(expected, actual, "rotation {trial}");
+        }
+    }
+    #[test]
+    fn connection_index_preserves_tied_departures_and_pricing_order() {
+        let mut p = micro();
+        p.tasks = [(0, 1, 1, 3), (0, 1, 1, 3), (1, 2, 5, 7), (0, 2, 8, 10)]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (from, to, departure, arrival))| Task {
+                departure_station: from,
+                arrival_station: to,
+                departure,
+                arrival,
+                required_license: Some(0),
+                cancellation_cost: 20.0 + i as f64,
+            })
+            .collect();
+        p.duties[0].original_tasks = vec![0, 2];
+        let mut ordered: Vec<_> = (0..p.tasks.len()).collect();
+        ordered.sort_by_key(|&i| (p.tasks[i].departure, i));
+        let graph = predecessors(&p, &ordered, &Budget::new(1., 1000, 0)).unwrap();
+        for (j, &after) in ordered.iter().enumerate() {
+            let expected: Vec<_> = ordered[..j]
+                .iter()
+                .filter_map(|&before| {
+                    let task = &p.tasks[before];
+                    connect(
+                        &p,
+                        task.arrival_station,
+                        task.arrival,
+                        &p.tasks[after],
+                        p.minimum_connection,
+                    )
+                    .map(|taxi| (before, taxi))
+                })
+                .collect();
+            assert_eq!(graph[after], expected);
+        }
+        let rewards: Vec<_> = p.tasks.iter().map(|task| task.cancellation_cost).collect();
+        for duty in &p.duties {
+            for cap in 1..=p.tasks.len() as u64 {
+                let plain = price(
+                    &p,
+                    duty,
+                    &ordered,
+                    None,
+                    &rewards,
+                    &mut Budget::new(1., cap, 0),
+                );
+                let indexed = price(
+                    &p,
+                    duty,
+                    &ordered,
+                    Some(&graph),
+                    &rewards,
+                    &mut Budget::new(1., cap, 0),
+                );
+                assert_eq!(plain, indexed);
+            }
         }
     }
 }

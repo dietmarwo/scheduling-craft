@@ -138,7 +138,9 @@ fn checked_makespan(p: &Problem, s: &Solution) -> Result<u64, String> {
                     && (fragment.start < previous_end
                         || (!p.preemption_allowed && fragment.start != previous_end))
                 {
-                    return Err(format!("unordered, overlapping, or disallowed split fragments for job {job}, operation {index}"));
+                    return Err(format!(
+                        "unordered, overlapping, or disallowed split fragments for job {job}, operation {index}"
+                    ));
                 }
                 volume += fragment.end - fragment.start;
                 previous_end = fragment.end;
@@ -626,6 +628,7 @@ impl Affected {
         roots: impl IntoIterator<Item = usize>,
         latest_finishes: &[usize],
         budget: &Budget,
+        ceiling: u64,
     ) -> Option<u64> {
         self.generation += 1;
         self.tasks.clear();
@@ -656,6 +659,10 @@ impl Affected {
             .iter()
             .find(|&&task| !self.contains(task))
             .map_or(0, |&task| order.ends[task]);
+        // Every completion added to the running maximum can only raise it.
+        if makespan > ceiling {
+            return None;
+        }
         let mut visited = 0;
         while let Some(task) = self.ready.pop() {
             let end_on = |pred| {
@@ -671,6 +678,9 @@ impl Affected {
                 end_on(shop.predecessor[task].unwrap_or(NONE)).max(end_on(order.previous[task]));
             self.ends[task] = start + order.assignments[task].duration;
             makespan = makespan.max(self.ends[task]);
+            if makespan > ceiling {
+                return None;
+            }
             visited += 1;
             if visited % 256 == 0 && budget.interrupted() {
                 return None;
@@ -700,20 +710,51 @@ struct Neighborhood {
 
 impl Neighborhood {
     fn new(shop: &Shop<'_>, order: &MachineOrder) -> Self {
-        let mut finishes = order.by_completion(order.ends.iter().copied());
-        let mut machines = vec![Vec::new(); order.first.len()];
-        let mut index = vec![0; order.ends.len()];
-        let mut latest = vec![order.makespan; order.ends.len()];
-        let mut critical = Vec::new();
-        let mut near = Vec::new();
-        let mut blocks = Vec::new();
-        for &task in &finishes {
+        let mut neighborhood = Self {
+            finishes: order.by_completion(order.ends.iter().copied()),
+            machines: vec![Vec::new(); order.first.len()],
+            index: vec![0; order.ends.len()],
+            latest: vec![order.makespan; order.ends.len()],
+            critical: Vec::new(),
+            near: Vec::new(),
+            blocks: Vec::new(),
+        };
+        neighborhood.fill(shop, order);
+        neighborhood
+    }
+
+    fn refill(&mut self, shop: &Shop<'_>, order: &MachineOrder) {
+        self.finishes.clear();
+        self.finishes.extend(0..order.ends.len());
+        self.finishes
+            .sort_unstable_by_key(|&task| (order.ends[task], task));
+        for row in &mut self.machines {
+            row.clear();
+        }
+        self.latest.fill(order.makespan);
+        self.critical.clear();
+        self.near.clear();
+        self.blocks.clear();
+        self.fill(shop, order);
+    }
+
+    fn fill(&mut self, shop: &Shop<'_>, order: &MachineOrder) {
+        let Self {
+            finishes,
+            machines,
+            index,
+            latest,
+            critical,
+            near,
+            blocks,
+        } = self;
+        for &task in finishes.iter() {
             let row = &mut machines[order.assignments[task].machine];
             index[task] = row.len();
             row.push(task);
         }
         finishes.reverse();
-        for &task in &finishes {
+        for &task in finishes.iter() {
             // Positive durations make reverse completion order a reverse
             // topological order, including when unrelated tasks finish together.
             let end = latest[task];
@@ -731,7 +772,7 @@ impl Neighborhood {
                 }
             }
         }
-        for row in &machines {
+        for row in machines.iter() {
             let mut start = 0;
             for edge in 0..row.len().saturating_sub(1) {
                 let from = row[edge];
@@ -751,15 +792,6 @@ impl Neighborhood {
             }
         }
         finishes.retain(|&task| shop.successor[task].is_none());
-        Self {
-            finishes,
-            machines,
-            index,
-            latest,
-            critical,
-            near,
-            blocks,
-        }
     }
 
     fn change(
@@ -849,6 +881,7 @@ impl Trial {
         neighborhood: &Neighborhood,
         affected: &mut Affected,
         budget: &Budget,
+        ceiling: u64,
         accept: impl FnOnce(u64) -> bool,
     ) -> Option<u64> {
         if !order.applies(self.first) {
@@ -871,6 +904,7 @@ impl Trial {
             roots_first.into_iter().chain(roots_second),
             &neighborhood.finishes,
             budget,
+            ceiling,
         );
         if let Some(value) = makespan.filter(|&value| accept(value)) {
             for &task in &affected.tasks {
@@ -999,12 +1033,23 @@ fn nonpreemptive_search(
                 let available = tabu[first.task] <= step
                     && second.is_none_or(|change| tabu[change.task] <= step);
                 let prefer = |value| value < incumbent || (available && value < previous);
+                let uphill = previous + (previous / 20).max(1);
+                // The ceiling includes a tabu aspiration, a strict walk improvement,
+                // and any fallback that can replace the currently selected one.
+                let ceiling = if available {
+                    let fallback_limit =
+                        fallback.map_or(uphill, |(best, _): (u64, Trial)| best - 1);
+                    (incumbent - 1).max(previous - 1).max(fallback_limit)
+                } else {
+                    incumbent - 1
+                };
                 if let Some(value) = trial.evaluate(
                     shop,
                     &mut order,
                     &neighborhood,
                     &mut affected,
                     budget,
+                    ceiling,
                     prefer,
                 ) {
                     if prefer(value) {
@@ -1012,9 +1057,7 @@ fn nonpreemptive_search(
                         accepted = Some(trial);
                         break;
                     }
-                    if available
-                        && value <= previous + (previous / 20).max(1)
-                        && fallback.is_none_or(|(best, _)| value < best)
+                    if available && value <= uphill && fallback.is_none_or(|(best, _)| value < best)
                     {
                         fallback = Some((value, trial));
                     }
@@ -1032,6 +1075,7 @@ fn nonpreemptive_search(
                                 &neighborhood,
                                 &mut affected,
                                 budget,
+                                u64::MAX,
                                 |_| true,
                             )
                             .is_some()
@@ -1063,7 +1107,7 @@ fn nonpreemptive_search(
                     keep(shop.problem, best, shop.witness(&decoded), budget)?;
                     elite = order.clone();
                 }
-                neighborhood = Neighborhood::new(shop, &order);
+                neighborhood.refill(shop, &order);
             } else if budget.stopped() || stagnation >= 4 {
                 break;
             } else {
@@ -1190,6 +1234,7 @@ pub fn repair_two_operations(
                 ],
                 &latest_finishes,
                 budget,
+                u64::MAX,
             );
             if let Some(makespan) = value.filter(|&value| value < best.as_ref().unwrap().0) {
                 let schedule = order
@@ -1700,8 +1745,17 @@ mod tests {
         let mut random = Random(173);
         let mut cyclic = 0;
         let mut feasible = 0;
+        let mut reused = Neighborhood::new(&shop, &order);
         for sample in 0..1_500 {
             let neighborhood = Neighborhood::new(&shop, &order);
+            reused.refill(&shop, &order);
+            assert_eq!(reused.finishes, neighborhood.finishes);
+            assert_eq!(reused.machines, neighborhood.machines);
+            assert_eq!(reused.index, neighborhood.index);
+            assert_eq!(reused.latest, neighborhood.latest);
+            assert_eq!(reused.critical, neighborhood.critical);
+            assert_eq!(reused.near, neighborhood.near);
+            assert_eq!(reused.blocks, neighborhood.blocks);
             let first = neighborhood.change(&shop, &order, &mut random, None);
             if !order.applies(first) {
                 continue;
@@ -1719,6 +1773,30 @@ mod tests {
             }
             let independent = changed.full_decode(&shop);
             let trial = Trial { first, second };
+            let mut rejected = order.clone();
+            let ceiling = independent.as_ref().map_or(order.makespan, |answer| {
+                answer.makespan - u64::from(sample % 2 == 0)
+            });
+            let bounded = trial.evaluate(
+                &shop,
+                &mut rejected,
+                &reused,
+                &mut affected,
+                &budget,
+                ceiling,
+                |_| false,
+            );
+            assert_eq!(
+                bounded,
+                independent
+                    .as_ref()
+                    .map(|answer| answer.makespan)
+                    .filter(|&value| value <= ceiling)
+            );
+            assert_eq!(rejected.ends, order.ends);
+            assert_eq!(rejected.previous, order.previous);
+            assert_eq!(rejected.next, order.next);
+            assert_eq!(rejected.makespan, order.makespan);
             let accept = sample % 3 != 0;
             let result = trial.evaluate(
                 &shop,
@@ -1726,6 +1804,7 @@ mod tests {
                 &neighborhood,
                 &mut affected,
                 &budget,
+                u64::MAX,
                 |_| accept,
             );
             assert_eq!(

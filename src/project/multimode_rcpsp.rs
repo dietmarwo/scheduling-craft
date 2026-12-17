@@ -353,9 +353,106 @@ fn check_prepared(data: &Prepared<'_>, s: &Solution) -> Result<Score, String> {
     Ok(score(data, s))
 }
 
+const EVENTS_PER_BLOCK: usize = 64;
+
+#[derive(Default)]
+struct EventBlock {
+    before: i64,
+    events: Vec<(u64, i64)>,
+}
+
+#[derive(Default)]
+struct EventIndex {
+    blocks: Vec<EventBlock>,
+}
+
+impl EventIndex {
+    fn after(&self, start: u64) -> (i64, impl Iterator<Item = &(u64, i64)>) {
+        let block = self
+            .blocks
+            .partition_point(|b| b.events[0].0 <= start)
+            .saturating_sub(1);
+        let active = self.blocks.get(block);
+        let offset = active.map_or(0, |b| b.events.partition_point(|&(time, _)| time <= start));
+        let load = active.map_or(0, |b| {
+            b.before + b.events[..offset].iter().map(|&(_, d)| d).sum::<i64>()
+        });
+        let events = active
+            .into_iter()
+            .flat_map(move |b| &b.events[offset..])
+            .chain(self.blocks.iter().skip(block + 1).flat_map(|b| &b.events));
+        (load, events)
+    }
+
+    fn add(&mut self, time: u64, change: i64) {
+        if self.blocks.is_empty() {
+            self.blocks.push(EventBlock {
+                before: 0,
+                events: vec![(time, change)],
+            });
+            return;
+        }
+        let index = self
+            .blocks
+            .partition_point(|b| b.events[0].0 <= time)
+            .saturating_sub(1);
+        let block = &mut self.blocks[index];
+        match block.events.binary_search_by_key(&time, |&(t, _)| t) {
+            Ok(i) => {
+                block.events[i].1 += change;
+                if block.events[i].1 == 0 {
+                    block.events.remove(i);
+                }
+            }
+            Err(i) => block.events.insert(i, (time, change)),
+        }
+        for next in &mut self.blocks[index + 1..] {
+            next.before += change;
+        }
+        let block = &mut self.blocks[index];
+        if block.events.is_empty() {
+            self.blocks.remove(index);
+        } else if block.events.len() > EVENTS_PER_BLOCK {
+            let tail = block.events.split_off(EVENTS_PER_BLOCK / 2);
+            let before = block.before + block.events.iter().map(|&(_, d)| d).sum::<i64>();
+            self.blocks.insert(
+                index + 1,
+                EventBlock {
+                    before,
+                    events: tail,
+                },
+            );
+        }
+    }
+}
+
+fn conflict_end(
+    start: u64,
+    finish: u64,
+    limit: i64,
+    mut used: i64,
+    events: impl Iterator<Item = (u64, i64)>,
+) -> u64 {
+    let mut next = start;
+    for (time, delta) in events {
+        if time >= finish && used <= limit {
+            break;
+        }
+        if time > start && used > limit {
+            next = time;
+        }
+        used += delta;
+        if time >= finish && used <= limit {
+            break;
+        }
+    }
+    next
+}
+
 enum Profile {
     Dense(Vec<Vec<u32>>),
     Sparse(Vec<BTreeMap<u64, i64>>),
+    Indexed(Vec<EventIndex>),
 }
 
 impl Profile {
@@ -365,7 +462,28 @@ impl Profile {
         {
             Self::Dense(vec![vec![0; data.horizon as usize]; resources])
         } else {
-            Self::Sparse(vec![BTreeMap::new(); resources])
+            let origin = data
+                .problem
+                .projects
+                .iter()
+                .map(|p| u64::from(p.release))
+                .min()
+                .unwrap();
+            // A checkpoint saves a scan once the prefix spans at least one
+            // block. Require a substantial share of jobs with later earliest
+            // starts to amortize the prefix updates on earlier insertions.
+            let late_queries = (data.earliest.len() / 4).max(EVENTS_PER_BLOCK);
+            let has_late_queries = data
+                .earliest
+                .iter()
+                .filter(|&&t| t > origin)
+                .nth(late_queries - 1)
+                .is_some();
+            if has_late_queries {
+                Self::Indexed((0..resources).map(|_| EventIndex::default()).collect())
+            } else {
+                Self::Sparse(vec![BTreeMap::new(); resources])
+            }
         }
     }
 
@@ -387,7 +505,7 @@ impl Profile {
                     }
                 }
             }
-            Self::Sparse(profile) => {
+            sparse => {
                 // A conflict lasting through time t eliminates every start up to t.
                 loop {
                     let mut next = start;
@@ -398,19 +516,22 @@ impl Profile {
                         .filter(|(_, qty)| **qty != 0)
                     {
                         let limit = i64::from(capacities[r] - qty);
-                        let mut used = 0;
-                        for (&time, &delta) in &profile[r] {
-                            if time >= start + duration && used <= limit {
-                                break;
+                        let finish = start + duration;
+                        let end = match sparse {
+                            Self::Sparse(profile) => conflict_end(
+                                start,
+                                finish,
+                                limit,
+                                0,
+                                profile[r].iter().map(|(&time, &delta)| (time, delta)),
+                            ),
+                            Self::Indexed(profile) => {
+                                let (used, events) = profile[r].after(start);
+                                conflict_end(start, finish, limit, used, events.copied())
                             }
-                            if time > start && used > limit {
-                                next = next.max(time);
-                            }
-                            used += delta;
-                            if time >= start + duration && used <= limit {
-                                break;
-                            }
-                        }
+                            Self::Dense(_) => unreachable!(),
+                        };
+                        next = next.max(end);
                     }
                     if next == start {
                         break;
@@ -442,6 +563,11 @@ impl Profile {
                             *used -= qty;
                         }
                     }
+                }
+                Self::Indexed(profile) => {
+                    let delta = i64::from(qty) * if insert { 1 } else { -1 };
+                    profile[r].add(start, delta);
+                    profile[r].add(finish, -delta);
                 }
                 Self::Sparse(profile) => {
                     let delta = if insert {
@@ -1190,5 +1316,28 @@ mod tests {
         assert!(solve(&p, None, &mut Budget::new(1.0, 1_000, 41))
             .unwrap()
             .is_none());
+    }
+    #[test]
+    fn indexed_sparse_events_match_ordered_map_through_removals() {
+        let mut baseline = Profile::Sparse(vec![BTreeMap::new()]);
+        let mut indexed = Profile::Indexed(vec![EventIndex::default()]);
+        let mut activity = mode(5, 1, 0);
+        for i in 0..165 {
+            let start = 1_000_000_000 + (i / 3) * 12 + i % 3;
+            baseline.update(start, &activity, true);
+            indexed.update(start, &activity, true);
+        }
+        for i in (1..165).step_by(7) {
+            let start = 1_000_000_000 + (i / 3) * 12 + i % 3;
+            baseline.update(start, &activity, false);
+            indexed.update(start, &activity, false);
+        }
+        activity.renewable[0] = 3;
+        for release in 999_999_999..1_000_000_680 {
+            assert_eq!(
+                indexed.earliest(release, &activity, &[4]),
+                baseline.earliest(release, &activity, &[4]),
+            );
+        }
     }
 }

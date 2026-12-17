@@ -111,13 +111,50 @@ pub fn validate(p: &Problem) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Default)]
+struct CheckScratch {
+    produced: Vec<f64>,
+    counts: Vec<(usize, usize)>,
+    epoch: usize,
+}
+
+impl CheckScratch {
+    fn next_epoch(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.counts.fill((0, 0));
+            self.epoch = 1;
+        }
+    }
+
+    fn increment(&mut self, item: usize) -> usize {
+        let (epoch, count) = &mut self.counts[item];
+        if *epoch != self.epoch {
+            *epoch = self.epoch;
+            *count = 0;
+        }
+        *count += 1;
+        *count
+    }
+}
+
 pub fn check(p: &Problem, s: &Solution) -> Result<f64, String> {
+    check_with_scratch(p, s, &mut CheckScratch::default())
+}
+
+fn check_with_scratch(
+    p: &Problem,
+    s: &Solution,
+    scratch: &mut CheckScratch,
+) -> Result<f64, String> {
     let n = p.demands.len();
     let horizon = p.demands[0].len();
     if s.machines.len() != p.machines.len() {
         return Err("expected one schedule per machine".into());
     }
-    let mut produced = vec![vec![0.0; n]; horizon];
+    scratch.produced.resize(n * horizon, 0.0);
+    scratch.produced.fill(0.0);
+    scratch.counts.resize(n, (0, 0));
     let mut objective = 0.0;
     for (k, (machine, schedule)) in p.machines.iter().zip(&s.machines).enumerate() {
         if schedule.periods.len() != horizon || schedule.initial_item >= n {
@@ -130,11 +167,11 @@ pub fn check(p: &Problem, s: &Solution) -> Result<f64, String> {
         // The freely chosen opening state has no changeover requirement.
         let mut required = 0.0;
         for (t, (period, lots)) in machine.periods.iter().zip(&schedule.periods).enumerate() {
-            let mut counts = vec![0usize; n];
+            scratch.next_epoch();
             if period.setup_limits[state] == 0 {
                 return Err(format!("ineligible opening item on machine {k} period {t}"));
             }
-            counts[state] = 1;
+            scratch.increment(state);
             let mut use_time = 0.0;
             for lot in lots {
                 let item = lot.item;
@@ -147,8 +184,7 @@ pub fn check(p: &Problem, s: &Solution) -> Result<f64, String> {
                             "minimum lot violated for item {state} on machine {k}"
                         ));
                     }
-                    counts[item] += 1;
-                    if counts[item] > period.setup_limits[item] {
+                    if scratch.increment(item) > period.setup_limits[item] {
                         return Err(format!(
                             "setup limit exceeded for item {item} on machine {k} period {t}"
                         ));
@@ -161,7 +197,7 @@ pub fn check(p: &Problem, s: &Solution) -> Result<f64, String> {
                 }
                 use_time += lot.quantity * period.processing_times[item];
                 run += lot.quantity;
-                produced[t][item] += lot.quantity;
+                scratch.produced[t * n + item] += lot.quantity;
             }
             if use_time > period.capacity + EPS {
                 return Err(format!("capacity exceeded on machine {k} period {t}"));
@@ -175,13 +211,14 @@ pub fn check(p: &Problem, s: &Solution) -> Result<f64, String> {
     }
     for item in 0..n {
         let mut stock = 0.0;
-        for (t, row) in produced.iter().enumerate().take(horizon) {
-            if row[item] > p.production_limits[item][t] + EPS {
+        for t in 0..horizon {
+            let amount = scratch.produced[t * n + item];
+            if amount > p.production_limits[item][t] + EPS {
                 return Err(format!(
                     "production limit exceeded for item {item} period {t}"
                 ));
             }
-            stock += row[item] - p.demands[item][t];
+            stock += amount - p.demands[item][t];
             if stock < -EPS {
                 return Err(format!("unfilled demand for item {item} period {t}"));
             }
@@ -439,6 +476,14 @@ fn construct(
         {
             return None;
         }
+        // A two-item list is already cheap to rank.
+        if n > 2 {
+            // Prebuilding can extend only lots already placed for uncovered demand.
+            index.clear();
+            index.extend(
+                (0..n).filter(|&item| (p.demands[item][t] - inventory[item]).max(0.0) > EPS),
+            );
+        }
         index.sort_unstable_by(|&i, &j| {
             let rank = |item: usize| {
                 let eligibility = p
@@ -504,101 +549,193 @@ fn select(key: u64, len: usize) -> usize {
     mixed(key) as usize % len
 }
 
-fn transfer(s: &mut Solution, from: (usize, usize, usize), to: (usize, usize), key: u64) -> bool {
-    let (k, t, a) = from;
-    let (other_k, other_t) = to;
-    if (k, t) == to {
-        return false;
-    }
-    let lot = s.machines[k].periods[t][a];
-    let destination = &s.machines[other_k].periods[other_t];
-    let existing = destination.iter().position(|other| other.item == lot.item);
-    if other_t != t && existing.is_none() {
-        return false;
-    }
-    let amount = if existing.is_some() && key.is_multiple_of(4) {
-        lot.quantity * 0.5
-    } else {
-        lot.quantity
-    };
-    let position = existing.unwrap_or_else(|| select(key, destination.len() + 1));
-    let source = &mut s.machines[k].periods[t];
-    if amount == lot.quantity {
-        source.remove(a);
-    } else {
-        source[a].quantity -= amount;
-    }
-    let destination = &mut s.machines[other_k].periods[other_t];
-    if existing.is_some() {
-        destination[position].quantity += amount;
-    } else {
-        destination.insert(position, lot);
-    }
-    true
+type Block = (usize, usize);
+
+enum Action {
+    Swap(usize, usize),
+    Move(usize, usize),
+    Reverse(usize, usize),
+    Open(usize),
+    Transfer {
+        at: usize,
+        destination: Block,
+        position: usize,
+        existing: bool,
+        amount: f64,
+    },
+    Insert(usize, usize),
+    Remove(usize),
 }
 
-// The full checker re-evaluates the affected inventory and setup states
-// after any change to a machine-period block.
-fn perturb(p: &Problem, s: &mut Solution, key: u64) -> bool {
-    let k = select(key, s.machines.len());
-    let horizon = s.machines[k].periods.len();
-    let t = select(key ^ 1, horizon);
-    let len = s.machines[k].periods[t].len();
-    if len == 0 {
-        return false;
-    }
-    let a = select(key ^ 2, len);
-    let b = select(key ^ 3, len);
-    let other_k = select(key ^ 4, s.machines.len());
-    let nearby = (t + select(key ^ 5, 7)).saturating_sub(3).min(horizon - 1);
-    let picked = s.machines[k].periods[t][a];
-    let action = key % 10;
-    if matches!(action, 4 | 5) {
-        return p.machines[other_k].periods[t].setup_limits[picked.item] > 0
-            && transfer(s, (k, t, a), (other_k, t), key);
-    }
-    if matches!(action, 6 | 7) {
-        return transfer(s, (k, t, a), (other_k, nearby), key);
-    }
-    let schedule = &mut s.machines[k];
-    let route = &mut schedule.periods[t];
-    match action {
-        0 if a != b => route.swap(a, b),
-        1 if a != b => {
-            let lot = route.remove(a);
-            route.insert(b, lot);
+struct Edit {
+    block: Block,
+    action: Action,
+}
+
+impl Edit {
+    fn choose(p: &Problem, s: &Solution, key: u64) -> Option<Self> {
+        let k = select(key, s.machines.len());
+        let schedule = &s.machines[k];
+        let horizon = schedule.periods.len();
+        let t = select(key ^ 1, horizon);
+        let route = &schedule.periods[t];
+        let len = route.len();
+        if len == 0 {
+            return None;
         }
-        2 if a != b => route[a.min(b)..=a.max(b)].reverse(),
-        3 if t == 0 && schedule.initial_item != picked.item => schedule.initial_item = picked.item,
-        8 if len > 1 => {
-            let item = select(key ^ 6, p.demands.len());
-            if p.minimum_lots[item] > 0.0 || p.machines[k].periods[t].setup_limits[item] == 0 {
-                return false;
+        let a = select(key ^ 2, len);
+        let b = select(key ^ 3, len);
+        let other_k = select(key ^ 4, s.machines.len());
+        let nearby = (t + select(key ^ 5, 7)).saturating_sub(3).min(horizon - 1);
+        let picked = route[a];
+        let action = match key % 10 {
+            0 if a != b => Action::Swap(a, b),
+            1 if a != b => Action::Move(a, b),
+            2 if a != b => Action::Reverse(a.min(b), a.max(b)),
+            3 if t == 0 && schedule.initial_item != picked.item => Action::Open(picked.item),
+            code @ 4..=7 => {
+                let other_t = if code <= 5 {
+                    if p.machines[other_k].periods[t].setup_limits[picked.item] == 0 {
+                        return None;
+                    }
+                    t
+                } else {
+                    nearby
+                };
+                let destination = (other_k, other_t);
+                if (k, t) == destination {
+                    return None;
+                }
+                let other_route = &s.machines[other_k].periods[other_t];
+                let existing = other_route
+                    .iter()
+                    .position(|other| other.item == picked.item);
+                if other_t != t && existing.is_none() {
+                    return None;
+                }
+                let amount = if existing.is_some() && key.is_multiple_of(4) {
+                    picked.quantity * 0.5
+                } else {
+                    picked.quantity
+                };
+                let position = existing.unwrap_or_else(|| select(key, other_route.len() + 1));
+                Action::Transfer {
+                    at: a,
+                    destination,
+                    position,
+                    existing: existing.is_some(),
+                    amount,
+                }
             }
-            let left = route[a].item;
-            let Some(right) = route.get(a + 1).map(|lot| lot.item) else {
-                return false;
-            };
-            let costs = &p.machines[k].setup_costs;
-            let before = transition(costs, left, right);
-            let after = transition(costs, left, item) + transition(costs, item, right);
-            if after >= before {
-                return false;
+            8 if len > 1 => {
+                let item = select(key ^ 6, p.demands.len());
+                if p.minimum_lots[item] > 0.0 || p.machines[k].periods[t].setup_limits[item] == 0 {
+                    return None;
+                }
+                let left = route[a].item;
+                let right = route.get(a + 1)?.item;
+                let costs = &p.machines[k].setup_costs;
+                let before = transition(costs, left, right);
+                let after = transition(costs, left, item) + transition(costs, item, right);
+                if after >= before {
+                    return None;
+                }
+                Action::Insert(a + 1, item)
             }
-            route.insert(
-                a + 1,
+            9 if picked.quantity == 0.0 => Action::Remove(a),
+            _ => return None,
+        };
+        Some(Self {
+            block: (k, t),
+            action,
+        })
+    }
+
+    fn blocks(&self) -> [Option<Block>; 2] {
+        [
+            Some(self.block),
+            match self.action {
+                Action::Transfer { destination, .. } => Some(destination),
+                _ => None,
+            },
+        ]
+    }
+
+    fn apply(&self, s: &mut Solution) {
+        let (k, t) = self.block;
+        let schedule = &mut s.machines[k];
+        let route = &mut schedule.periods[t];
+        match self.action {
+            Action::Swap(a, b) => route.swap(a, b),
+            Action::Move(a, b) => {
+                let lot = route.remove(a);
+                route.insert(b, lot);
+            }
+            Action::Reverse(first, last) => route[first..=last].reverse(),
+            Action::Open(item) => schedule.initial_item = item,
+            Action::Transfer {
+                at,
+                destination: (other_k, other_t),
+                position,
+                existing,
+                amount,
+            } => {
+                let lot = route[at];
+                if amount == lot.quantity {
+                    route.remove(at);
+                } else {
+                    route[at].quantity -= amount;
+                }
+                let destination = &mut s.machines[other_k].periods[other_t];
+                if existing {
+                    destination[position].quantity += amount;
+                } else {
+                    destination.insert(position, lot);
+                }
+            }
+            Action::Insert(position, item) => route.insert(
+                position,
                 Lot {
                     item,
                     quantity: 0.0,
                 },
-            );
+            ),
+            Action::Remove(at) => {
+                route.remove(at);
+            }
         }
-        9 if picked.quantity == 0.0 => {
-            route.remove(a);
-        }
-        _ => return false,
     }
-    true
+}
+
+#[derive(Default)]
+struct Undo {
+    blocks: [Vec<Lot>; 2],
+    initial: usize,
+}
+
+impl Undo {
+    fn remember(&mut self, s: &Solution, edit: &Edit) {
+        self.initial = s.machines[edit.block.0].initial_item;
+        if !matches!(edit.action, Action::Open(_)) {
+            for (slot, block) in self.blocks.iter_mut().zip(edit.blocks()) {
+                if let Some((k, t)) = block {
+                    slot.clone_from(&s.machines[k].periods[t]);
+                }
+            }
+        }
+    }
+
+    fn restore(&mut self, s: &mut Solution, edit: &Edit) {
+        if matches!(edit.action, Action::Open(_)) {
+            s.machines[edit.block.0].initial_item = self.initial;
+        } else {
+            for (slot, block) in self.blocks.iter_mut().zip(edit.blocks()) {
+                if let Some((k, t)) = block {
+                    std::mem::swap(slot, &mut s.machines[k].periods[t]);
+                }
+            }
+        }
+    }
 }
 
 pub fn solve(
@@ -606,34 +743,61 @@ pub fn solve(
     start: Option<&Solution>,
     budget: &mut Budget,
 ) -> Result<Option<Solution>, String> {
+    let mut scratch = CheckScratch::default();
+    let mut evaluate = |s: &Solution| check_with_scratch(p, s, &mut scratch);
     let mut best = start.cloned();
-    let mut best_cost = start.map_or(Ok(f64::INFINITY), |s| check(p, s))?;
+    let mut best_cost = start.map_or(Ok(f64::INFINITY), &mut evaluate)?;
     let mut trial = 0u64;
     let mut working = best.clone();
     let mut working_cost = best_cost;
+    let mut undo = Undo::default();
     while budget.tick() {
         let key = mixed(budget.seed().wrapping_add(trial));
         let restart = working.is_none() || trial.is_multiple_of(64);
-        let candidate = if best.is_some() && trial % 384 == 192 {
+        let use_best = best.is_some() && trial % 384 == 192;
+        if !use_best && !restart {
+            trial += 1;
+            let current = working.as_mut().unwrap();
+            let Some(edit) = Edit::choose(p, current, key) else {
+                continue;
+            };
+            undo.remember(current, &edit);
+            edit.apply(current);
+            let Ok(cost) = evaluate(current) else {
+                undo.restore(current, &edit);
+                continue;
+            };
+            if cost + EPS < best_cost {
+                budget.record(cost);
+                best = Some(current.clone());
+                best_cost = cost;
+                if budget.construct_only() || cost <= EPS {
+                    break;
+                }
+            }
+            if cost <= working_cost + EPS {
+                working_cost = cost;
+            } else {
+                undo.restore(current, &edit);
+            }
+            continue;
+        }
+
+        let candidate = if use_best {
             best.clone()
-        } else if restart {
+        } else {
             let lookahead = if trial == 0 {
                 0
             } else {
                 1 + (key as usize % 4)
             };
             construct(p, key, lookahead, trial > 0, budget)
-        } else {
-            working.as_ref().and_then(|last| {
-                let mut varied = last.clone();
-                perturb(p, &mut varied, key).then_some(varied)
-            })
         };
         trial += 1;
         let Some(candidate) = candidate else {
             continue;
         };
-        let Ok(cost) = check(p, &candidate) else {
+        let Ok(cost) = evaluate(&candidate) else {
             continue;
         };
         if cost + EPS < best_cost {
@@ -656,6 +820,35 @@ pub fn solve(
 mod tests {
     use super::*;
 
+    #[test]
+    fn eps_demand_without_a_lot_cannot_prebuild() {
+        let mut p = example();
+        p.demands = vec![vec![EPS, 0.5], vec![0.5, 0.25], vec![0.0; 2]];
+        p.minimum_lots = vec![0.0; 3];
+        p.holding_costs.push(0.0);
+        p.production_limits.push(vec![0.0; 2]);
+        p.machines[0]
+            .setup_times
+            .iter_mut()
+            .for_each(|row| row.push(0.0));
+        p.machines[0].setup_times.push(vec![0.0; 3]);
+        p.machines[0]
+            .setup_costs
+            .iter_mut()
+            .for_each(|row| row.push(0.0));
+        p.machines[0].setup_costs.push(vec![0.0; 3]);
+        for period in &mut p.machines[0].periods {
+            period.capacity = 8.0;
+            period.processing_times.push(0.0);
+            period.setup_limits.push(0);
+        }
+        let budget = Budget::new(1.0, 100, 17);
+        let plan = construct(&p, 17, 1, false, &budget).unwrap();
+        assert!(plan.machines[0].periods[0].iter().all(|lot| lot.item != 0));
+        assert!(plan.machines[0].periods[1].iter().any(|lot| lot.item == 0));
+        assert!(check(&p, &plan).is_ok());
+    }
+
     fn example() -> Problem {
         Problem {
             demands: vec![vec![0.25, 0.5], vec![0.5, 0.25]],
@@ -675,6 +868,42 @@ mod tests {
                 setup_costs: vec![vec![0.0, 2.0], vec![2.0, 0.0]],
             }],
         }
+    }
+
+    #[test]
+    fn undo_restores_transfer_between_periods_on_one_machine() {
+        let mut s = Solution {
+            machines: vec![MachineSchedule {
+                initial_item: 0,
+                periods: vec![
+                    vec![Lot {
+                        item: 0,
+                        quantity: 0.1,
+                    }],
+                    vec![Lot {
+                        item: 0,
+                        quantity: 0.2,
+                    }],
+                ],
+            }],
+        };
+        let before = serde_json::to_string(&s).unwrap();
+        let edit = Edit {
+            block: (0, 0),
+            action: Action::Transfer {
+                at: 0,
+                destination: (0, 1),
+                position: 0,
+                existing: true,
+                amount: 0.1,
+            },
+        };
+        let mut undo = Undo::default();
+        undo.remember(&s, &edit);
+        edit.apply(&mut s);
+        assert!(s.machines[0].periods[0].is_empty());
+        undo.restore(&mut s, &edit);
+        assert_eq!(serde_json::to_string(&s).unwrap(), before);
     }
 
     #[test]
@@ -775,5 +1004,20 @@ mod tests {
         let mut budget = Budget::new(1.0, 5_000, 7);
         let s = solve(&p, None, &mut budget).unwrap().unwrap();
         assert!(check(&p, &s).is_ok());
+    }
+
+    #[test]
+    fn setup_stamps_restart_cleanly_on_wrap() {
+        let mut scratch = CheckScratch {
+            epoch: usize::MAX,
+            counts: vec![(1, 5), (usize::MAX, 2)],
+            produced: Vec::new(),
+        };
+        scratch.next_epoch();
+        assert_eq!(scratch.increment(0), 1);
+        assert_eq!(scratch.increment(1), 1);
+        assert_eq!(scratch.increment(0), 2);
+        scratch.next_epoch();
+        assert_eq!(scratch.increment(0), 1);
     }
 }

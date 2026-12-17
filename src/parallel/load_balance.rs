@@ -136,6 +136,7 @@ fn subset_split(
     let mut reached = vec![0u64; last + 1];
     reached[0] = 1;
     let mut predecessor = vec![0; target + 1];
+    let mut active = 0;
 
     for (index, &job) in jobs.iter().enumerate() {
         if !budget.tick() {
@@ -147,7 +148,9 @@ fn subset_split(
         }
         let length = length as usize;
         let (whole, part) = (length / 64, length % 64);
-        for dest in (whole..=last).rev() {
+        active = target.min(active + length);
+        let upper = active / 64;
+        for dest in (whole..=upper).rev() {
             let source = dest - whole;
             let mut shift = reached[source] << part;
             if part != 0 && source > 0 {
@@ -607,6 +610,46 @@ pub fn solve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_words_preserve_subset_traceback_across_boundaries() {
+        let times = [1, 63, 64, 65, 43, 131, 17];
+        let jobs: Vec<_> = (0..times.len()).collect();
+        for rotation in 0..jobs.len() {
+            let mut jobs = jobs.clone();
+            jobs.rotate_left(rotation);
+            let total: u64 = times.iter().sum();
+            let half = total as usize / 2;
+            let mut traces = vec![None; half + 1];
+            traces[0] = Some(Vec::new());
+            // Snapshot each prefix and retain the first witness to hit a sum.
+            for &job in &jobs {
+                for (sum, path) in traces.clone().into_iter().enumerate() {
+                    let destination = sum + times[job] as usize;
+                    if destination <= half && traces[destination].is_none() {
+                        if let Some(mut path) = path {
+                            path.push(job);
+                            traces[destination] = Some(path);
+                        }
+                    }
+                }
+                if traces[half].is_some() {
+                    break;
+                }
+            }
+            let (load, expected) = traces
+                .into_iter()
+                .enumerate()
+                .rev()
+                .find_map(|(load, path)| path.map(|path| (load, path)))
+                .unwrap();
+            let mut budget = Budget::new(5., 100, 17);
+            let (left, right, actual) = subset_split(&times, &jobs, total, &mut budget).unwrap();
+            assert_eq!(actual, load as u64);
+            assert_eq!(left, expected);
+            assert_eq!(left.len() + right.len(), jobs.len());
+        }
+    }
 
     #[test]
     fn fixed_outside_machine_and_interrupted_triple() {

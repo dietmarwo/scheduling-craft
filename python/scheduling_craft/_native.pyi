@@ -8,3 +8,8 @@ MODELS: list[str]
 __version__: str
 
 def run_tardiness_beam(request: str, bound: str, seconds: float, seed: int, max_moves: int | None, token: Cancellation) -> str: ...
+
+def run_pair(
+    model: str, action: str, request: str, seconds: float, setup: float,
+    seed: int, max_moves: int | None, token: Cancellation,
+) -> tuple[str, int, float | None]: ...

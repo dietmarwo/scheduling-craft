@@ -179,14 +179,26 @@ impl Group {
 
 type Rows = Vec<Vec<Group>>;
 
-fn row_cost(batches: impl IntoIterator<Item = Attributes>) -> u128 {
-    let mut end = 0;
-    let mut cost = 0;
-    for batch in batches {
-        end = batch.end(end);
-        cost += u128::from(end) * batch.count as u128;
+#[derive(Clone, Copy, Default)]
+struct Prefix {
+    end: u64,
+    cost: u128,
+}
+
+impl Prefix {
+    fn next(self, batch: Attributes) -> Self {
+        let end = batch.end(self.end);
+        let cost = self.cost + u128::from(end) * batch.count as u128;
+        Self { end, cost }
     }
-    cost
+
+    fn replay(self, batches: impl IntoIterator<Item = Attributes>) -> u128 {
+        batches.into_iter().fold(self, Self::next).cost
+    }
+}
+
+fn row_cost(batches: impl IntoIterator<Item = Attributes>) -> u128 {
+    Prefix::default().replay(batches)
 }
 
 fn cost(rows: &Rows) -> u128 {
@@ -303,22 +315,29 @@ fn insert(
     group: Group,
     offset: usize,
     budget: &mut Budget,
+    prefixes: &mut Vec<Prefix>,
 ) -> Option<()> {
     let mut best: Option<((u128, u64), usize, Placement)> = None;
     let incoming = group.attributes;
     for row_index in 0..rows.len().min(REPAIR_ROWS) {
         let machine = (offset + row_index) % rows.len();
         let row = &rows[machine];
-        let existing = row_cost(row.iter().map(|group| group.attributes));
+        prefixes.clear();
+        let mut prefix = Prefix::default();
+        prefixes.push(prefix);
+        for group in row {
+            prefix = prefix.next(group.attributes);
+            prefixes.push(prefix);
+        }
+        let existing = prefix.cost;
         let samples = row.len().min(REPAIR_SLOTS);
         for sample in 0..=samples {
             if !budget.tick() {
                 return None;
             }
             let at = sample * row.len() / samples.max(1);
-            let before = row[..at].iter().map(|x| x.attributes);
             let after = row[at..].iter().map(|x| x.attributes);
-            let new_cost = row_cost(before.clone().chain([incoming]).chain(after));
+            let new_cost = prefixes[at].next(incoming).replay(after);
             let key = (new_cost - existing, incoming.end(0));
             if best.is_none_or(|(score, _, _)| key < score) {
                 best = Some((key, machine, Placement::New(at)));
@@ -328,7 +347,7 @@ fn insert(
                 .and_then(|previous| previous.attributes.combine(incoming, p.capacity))
             {
                 let after = row[at + 1..].iter().map(|x| x.attributes);
-                let joined_cost = row_cost(before.chain([joined]).chain(after));
+                let joined_cost = prefixes[at].next(joined).replay(after);
                 let key = (joined_cost - existing, joined.end(0));
                 if best.is_none_or(|(score, _, _)| key < score) {
                     best = Some((key, machine, Placement::Join(at, joined)));
@@ -402,6 +421,7 @@ fn rebuild(
     iteration: usize,
     rng: &mut Random,
     budget: &mut Budget,
+    prefixes: &mut Vec<Prefix>,
 ) -> Option<Rows> {
     let mut removed = Vec::new();
     let group_move = iteration.is_multiple_of(4);
@@ -442,7 +462,7 @@ fn rebuild(
     }
     for group in removed {
         let offset = rng.index(rows.len());
-        insert(p, &mut rows, group, offset, budget)?;
+        insert(p, &mut rows, group, offset, budget, prefixes)?;
     }
     Some(rows)
 }
@@ -453,17 +473,19 @@ struct TinySearch<'a> {
     best: Candidate,
     remaining_nodes: usize,
     budget: &'a mut Budget,
+    stack: Vec<(usize, usize)>,
 }
 
 impl TinySearch<'_> {
-    fn visit(&mut self, unscheduled: usize, ends: &mut [u64], rows: &mut Rows, objective: u128) {
+    fn visit(&mut self, unscheduled: usize, ends: &mut [u64], objective: u128) {
         if unscheduled == 0 {
             if objective < self.best.objective {
                 // The full witness check in consider runs before publishing this candidate.
-                self.best = Candidate {
-                    rows: rows.clone(),
-                    objective,
-                };
+                let mut rows = vec![Vec::new(); ends.len()];
+                for &(machine, subset) in &self.stack {
+                    rows[machine].push(self.groups[subset].as_ref().unwrap().clone());
+                }
+                self.best = Candidate { rows, objective };
             }
             return;
         }
@@ -496,11 +518,11 @@ impl TinySearch<'_> {
                     let attributes = group.attributes;
                     let end = attributes.end(previous);
                     let new_objective = objective + u128::from(end) * attributes.count as u128;
-                    rows[machine].push(group.clone());
+                    self.stack.push((machine, subset));
                     ends[machine] = end;
-                    self.visit(unscheduled ^ subset, ends, rows, new_objective);
+                    self.visit(unscheduled ^ subset, ends, new_objective);
                     ends[machine] = previous;
-                    rows[machine].pop();
+                    self.stack.pop();
                 }
                 subset = (subset - 1) & unscheduled;
             }
@@ -530,13 +552,9 @@ fn tiny_search(p: &Problem, best: &Candidate, budget: &mut Budget) -> Candidate 
         best: best.clone(),
         remaining_nodes: 60_000,
         budget,
+        stack: Vec::with_capacity(p.jobs.len()),
     };
-    search.visit(
-        states - 1,
-        &mut vec![0; machines],
-        &mut vec![Vec::new(); machines],
-        0,
-    );
+    search.visit(states - 1, &mut vec![0; machines], 0);
     search.best
 }
 
@@ -547,6 +565,7 @@ pub fn solve(
 ) -> Result<Option<Solution>, String> {
     validate(p)?;
     let mut pool = Vec::new();
+    let mut prefixes = Vec::new();
     if let Some(initial) = initial {
         let initial_cost = evaluate(p, initial)?;
         budget.record(initial_cost as f64);
@@ -613,7 +632,14 @@ pub fn solve(
             current = pool[source].clone();
         }
         let previous = pool[0].objective;
-        let Some(rows) = rebuild(p, current.rows.clone(), iteration, &mut rng, budget) else {
+        let Some(rows) = rebuild(
+            p,
+            current.rows.clone(),
+            iteration,
+            &mut rng,
+            budget,
+            &mut prefixes,
+        ) else {
             break;
         };
         let candidate = Candidate::from_rows(rows);
