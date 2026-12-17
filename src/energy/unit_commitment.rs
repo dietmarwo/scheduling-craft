@@ -380,7 +380,8 @@ fn demand_table<'a>(
     if p.demand.len() > 16_384 {
         return None;
     }
-    let table = &mut cache[lookahead];
+    // A lookahead beyond the cache falls back to the uncached path.
+    let table = cache.get_mut(lookahead)?;
     if table.is_empty() {
         table.extend((0..p.demand.len()).map(|t| demand_ahead(p, t, lookahead)));
     }

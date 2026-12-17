@@ -192,3 +192,11 @@ def test_two_workers_keep_checked_winner_and_total_moves(name):
     assert pair.stats.trace_hash == best.stats.trace_hash
     assert pair.stats.moves == sum(r.stats.moves for r in results)
     assert 0 <= pair.stats.first_feasible_seconds <= pair.stats.elapsed_seconds
+
+
+@pytest.mark.parametrize("name", ("tree_profit", "late_jobs"))
+def test_two_workers_without_native_pair_call(name, monkeypatch):
+    # A development build of the extension without the pair call falls back
+    # to two independent workers and keeps the same winner.
+    monkeypatch.delattr(sc._native, "run_pair")
+    test_two_workers_keep_checked_winner_and_total_moves(name)

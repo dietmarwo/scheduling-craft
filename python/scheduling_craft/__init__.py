@@ -149,18 +149,20 @@ def _search(problem: Problem, action: str, initial: Solution | None, limits: Lim
     if limits.workers == 1:
         best = worker(0)
         extra_moves, extra_first = 0, None
-    elif problem.model == "peak_cost" and action != "construct":
-        # Two independent searches are faster for this model than sharing
-        # the same decoded problem. Keep the original stable worker order.
+    elif (problem.model == "peak_cost" and action != "construct") or not hasattr(_native, "run_pair"):
+        # Two independent searches are faster for peak cost than sharing the
+        # same decoded problem. A development build of the extension without
+        # the pair call also takes this path. Keep the stable worker order.
         with ThreadPoolExecutor(max_workers=2) as pool:
             items = list(pool.map(worker, (0, 1)))
 
-        def peak_key(item: dict) -> tuple:
+        def key(item: dict) -> tuple:
             sol = item["solution"]
-            return (item["objective"] if sol is not None else float("inf"),
+            direction = -1 if problem.model == "tree_profit" else 1
+            return (direction * item["objective"] if sol is not None else float("inf"),
                     sol.get("makespan", 0) if sol else 0)
 
-        best, other = sorted(items, key=peak_key)
+        best, other = sorted(items, key=key)
         extra_moves = other["stats"]["moves"]
         extra_first = other["stats"]["first_feasible_seconds"]
     else:
