@@ -14,6 +14,10 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 - Reopen small cyclic berth groups around tight crane slots and shared
   yard blocks. Vary early quay order and sailing choices on cold starts.
 - Reassign scarce crew coverage at stagnation while preserving the incumbent.
+- The quay start portfolio and the cyclic berth joint repair run only when
+  their work fits in a small share of the remaining moves and time, and are
+  capped at that share. At small and short budgets both models then give
+  the 0.2.0 results; the gains at larger budgets stay.
 
 These feature-enabled searches can change fixed-work answers and traces.
 A completed heuristic search does not establish optimality or infeasibility.
