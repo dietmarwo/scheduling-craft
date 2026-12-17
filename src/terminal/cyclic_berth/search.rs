@@ -327,6 +327,173 @@ impl Search<'_> {
         Ok(())
     }
 
+    fn local_berths(
+        &mut self,
+        pending: u32,
+        group: u32,
+        bound: f64,
+        fixed: f64,
+    ) -> Result<(), String> {
+        if !self.tick() || self.slack(bound, self.price_sum) <= 0. {
+            return Ok(());
+        }
+        if pending == 0 {
+            if let Some(yard) = super::assign_yard(self.problem, &self.placements, self.budget) {
+                let transport = self
+                    .problem
+                    .vessels
+                    .iter()
+                    .zip(&self.placements)
+                    .zip(&yard)
+                    .map(|((v, a), blocks)| {
+                        unloading(self.problem, v, a.berth)
+                            + blocks
+                                .iter()
+                                .map(|&j| loading(self.problem, v, a.berth, j))
+                                .sum::<f64>()
+                    })
+                    .sum();
+                self.yard = yard;
+                self.timings(group, fixed, transport)?;
+            }
+            return Ok(());
+        }
+        let i = pending.trailing_zeros() as usize;
+        let base = bound - self.domains[i].berths[0].bound;
+        for k in 0..self.domains[i].berths.len() {
+            let choice = &self.domains[i].berths[k];
+            let next = base + choice.bound;
+            if self.slack(next, self.price_sum) <= 0.
+                || self.budget.stopped()
+                || self.budget.moves() >= self.phase_limit
+            {
+                break;
+            }
+            if choice.mandatory & self.mandatory[choice.berth] == 0 {
+                let (berth, blocked) = (choice.berth, choice.mandatory);
+                self.placements[i].berth = berth;
+                self.mandatory[berth] ^= blocked;
+                self.local_berths(pending ^ (1 << i), group, next, fixed)?;
+                self.mandatory[berth] ^= blocked;
+            }
+        }
+        Ok(())
+    }
+
+    fn coupled_repair(&mut self) -> Result<(), String> {
+        let p = self.problem;
+        let n = p.vessels.len();
+        let horizon = p.crane_capacity.len();
+        let limit = self.phase_limit;
+        let mut seen = HashSet::new();
+        let mut searched = 0;
+        for attempt in 0..2 * horizon {
+            if searched >= n.min(16) || self.budget.stopped() || self.budget.moves() >= limit {
+                break;
+            }
+            self.phase_limit = limit.min(self.budget.moves().saturating_add(768));
+            self.placements.clone_from(&self.incumbent.1.placements);
+            let mut usage = vec![0; horizon];
+            let current: Vec<_> = self
+                .placements
+                .iter()
+                .zip(&p.vessels)
+                .map(|(a, v)| {
+                    let profile = &v.profiles[a.profile];
+                    let mut occupied = 0;
+                    for (offset, demand) in profile.iter().enumerate() {
+                        let slot = (a.start + offset) % horizon;
+                        usage[slot] += demand;
+                        occupied |= 1_u128 << slot;
+                    }
+                    Proposal {
+                        start: a.start,
+                        profile: a.profile,
+                        occupied,
+                        penalty: timing(v, a.start, a.start + profile.len()),
+                    }
+                })
+                .collect();
+            let active = current.iter().fold(0, |mask, a| mask | a.occupied);
+            let mut slots: Vec<_> = (0..horizon).filter(|&t| active & (1 << t) != 0).collect();
+            slots.sort_by_key(|&t| {
+                (
+                    p.crane_capacity[t] - usage[t],
+                    std::cmp::Reverse(usage[t]),
+                    t,
+                )
+            });
+            let Some(&slot) = slots.get(attempt / 2) else {
+                break;
+            };
+            let mut anchors: Vec<_> = (0..n)
+                .filter(|&i| current[i].occupied & (1 << slot) != 0)
+                .collect();
+            anchors.sort_by(|&i, &j| current[j].penalty.total_cmp(&current[i].penalty));
+            let anchor = anchors[attempt % anchors.len()];
+            let center = self.placements[anchor];
+            let mut peers: Vec<_> = (0..n).filter(|&i| i != anchor).collect();
+            peers.sort_by_key(|&i| {
+                let a = self.placements[i];
+                let delta = a.start.abs_diff(center.start);
+                (a.berth != center.berth, delta.min(horizon - delta))
+            });
+            let mut group = 1 << anchor;
+            for &i in peers.iter().take(1 + attempt % 2) {
+                group |= 1 << i;
+            }
+            let vessel = &p.vessels[anchor];
+            if vessel.yard_blocks > 0 {
+                if let Some(i) = (0..n)
+                    .filter(|&i| group & (1 << i) == 0 && !self.incumbent.1.yard[i].is_empty())
+                    .min_by(|&i, &j| {
+                        let cheapest = |k: usize| {
+                            self.incumbent.1.yard[k]
+                                .iter()
+                                .map(|&block| loading(p, vessel, center.berth, block))
+                                .fold(f64::INFINITY, f64::min)
+                        };
+                        cheapest(i).total_cmp(&cheapest(j))
+                    })
+                {
+                    group |= 1 << i;
+                }
+            }
+            if !seen.insert(group) {
+                continue;
+            }
+            searched += 1;
+            let previous_value = self.incumbent.0;
+            let mut bound = 0.;
+            let mut fixed = 0.;
+            for (i, &a) in current.iter().enumerate() {
+                if group & (1 << i) == 0 {
+                    self.reserve(i, a, true);
+                    fixed += a.penalty;
+                    let berth = self.placements[i].berth;
+                    self.mandatory[berth] |= a.occupied;
+                    let row = &self.domains[i];
+                    bound += a.penalty - row.timings[0].penalty
+                        + row.berths.iter().find(|b| b.berth == berth).unwrap().bound;
+                } else {
+                    bound += self.domains[i].berths[0].bound;
+                }
+            }
+            self.local_berths(group, group, bound, fixed)?;
+            for (i, &a) in current.iter().enumerate() {
+                if group & (1 << i) == 0 {
+                    self.reserve(i, a, false);
+                }
+            }
+            self.mandatory.fill(0);
+            if self.incumbent.0 < previous_value {
+                seen.clear();
+            }
+        }
+        self.phase_limit = limit;
+        Ok(())
+    }
+
     fn complete_berths(&mut self, extra_penalty: f64) -> Result<(), String> {
         let berth_key = self
             .placements
@@ -505,10 +672,6 @@ pub(super) fn improve(
     let Some(domains) = domains(p, prices, budget) else {
         return Ok(());
     };
-    let pairs = berth_bounds(&domains, budget);
-    let conflicts = (0..p.vessels.len())
-        .map(|i| pairs.iter().filter(|b| b.vessels & (1 << i) != 0).count())
-        .collect();
     let phase_limit = budget.moves().saturating_add(80_000);
     let mut search = Search {
         problem: p,
@@ -523,12 +686,27 @@ pub(super) fn improve(
         yard: Vec::new(),
         incumbent,
         domains,
-        pairs,
-        conflicts,
+        pairs: Vec::new(),
+        conflicts: Vec::new(),
         price_sum,
         error_factor: f64::EPSILON * (8 + 2 * p.vessels.len() + p.loading_distances.len()) as f64,
     };
     let remaining = (1 << p.vessels.len()) - 1;
+    search.coupled_repair()?;
+    search.pairs = berth_bounds(&search.domains, search.budget);
+    search.conflicts = (0..p.vessels.len())
+        .map(|i| {
+            search
+                .pairs
+                .iter()
+                .filter(|b| b.vessels & (1 << i) != 0)
+                .count()
+        })
+        .collect();
+    for (berth, a) in search.center.iter_mut().zip(&search.incumbent.1.placements) {
+        *berth = a.berth;
+    }
+    search.phase_limit = search.budget.moves().saturating_add(80_000);
     search.berth_vectors(remaining, 0., 2)?;
     for (berth, a) in search.center.iter_mut().zip(&search.incumbent.1.placements) {
         *berth = a.berth;

@@ -3,6 +3,15 @@ use super::{check, Budget, Lot, MachineSchedule, Problem, Solution, EPS};
 #[path = "linear.rs"]
 mod linear;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum StartFailure {
+    SetupPathsExhausted = 1,
+    QuantityInfeasible,
+    SizeGuard,
+    Numerical,
+    Interrupted,
+}
+
 const MAX_VARIABLES: usize = 96;
 const MAX_CONSTRAINTS: usize = 768;
 const PATH_NODES: usize = 4096;
@@ -13,15 +22,20 @@ const PATH_SHARE: u64 = 16;
 
 /// Add one production variable for each contiguous item visit in each period.
 /// A visit that spans periods has separate variables and shares one minimum.
-pub(super) fn quantities(p: &Problem, path: &Solution, budget: &Budget) -> Option<Solution> {
+pub(super) fn quantities(
+    p: &Problem,
+    path: &Solution,
+    budget: &Budget,
+) -> Result<Solution, StartFailure> {
     let n = p.demands.len();
     let horizon = p.demands[0].len();
     let machine_periods = p.machines.len() * horizon;
-    if 2 * n * horizon + n + machine_periods > MAX_CONSTRAINTS
-        || machine_periods > MAX_VARIABLES
-        || budget.interrupted()
-    {
-        return None;
+    if 2 * n * horizon + n + machine_periods > MAX_CONSTRAINTS || machine_periods > MAX_VARIABLES {
+        return Err(StartFailure::SizeGuard);
+    }
+
+    if budget.interrupted() {
+        return Err(StartFailure::Interrupted);
     }
 
     let mut capacity = Vec::with_capacity(machine_periods);
@@ -53,7 +67,7 @@ pub(super) fn quantities(p: &Problem, path: &Solution, budget: &Budget) -> Optio
                 }
                 counts[item] += 1;
                 if counts[item] > period.setup_limits[item] {
-                    return None;
+                    return Err(StartFailure::SetupPathsExhausted);
                 }
                 if item != state {
                     if !opened && p.minimum_lots[state] > 0.0 {
@@ -67,7 +81,7 @@ pub(super) fn quantities(p: &Problem, path: &Solution, budget: &Budget) -> Optio
                 }
                 let index = objective.len();
                 if index == MAX_VARIABLES {
-                    return None;
+                    return Err(StartFailure::SizeGuard);
                 }
                 run.push(index);
                 coefficients.push((index, period.processing_times[item]));
@@ -79,7 +93,7 @@ pub(super) fn quantities(p: &Problem, path: &Solution, budget: &Budget) -> Optio
                 });
             }
             if time_left < -EPS {
-                return None;
+                return Err(StartFailure::SetupPathsExhausted);
             }
             capacity.push((coefficients, time_left.max(0.0)));
             visits.periods.push(period_visits);
@@ -123,6 +137,9 @@ pub(super) fn quantities(p: &Problem, path: &Solution, budget: &Budget) -> Optio
         }
         constraints.push((prefix.into_iter().map(|a| -a).collect(), demand));
     }
+    if constraints.len() > MAX_CONSTRAINTS {
+        return Err(StartFailure::SizeGuard);
+    }
     let quantities = linear::maximize(constraints, &objective, budget)?;
     for (lot, quantity) in route
         .machines
@@ -132,7 +149,8 @@ pub(super) fn quantities(p: &Problem, path: &Solution, budget: &Budget) -> Optio
     {
         lot.quantity = quantity;
     }
-    Some(route)
+    check(p, &route).map_err(|_| StartFailure::Numerical)?;
+    Ok(route)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -209,7 +227,7 @@ struct Enumeration<'a> {
 impl Enumeration<'_> {
     fn open(&mut self, k: usize, cost: f64) {
         if k == self.p.machines.len() {
-            if let Some(candidate) = quantities(self.p, &self.path, self.budget) {
+            if let Ok(candidate) = quantities(self.p, &self.path, self.budget) {
                 if let Ok(candidate_cost) = check(self.p, &candidate) {
                     if candidate_cost + EPS < *self.cost {
                         *self.cost = candidate_cost;
@@ -289,3 +307,7 @@ impl Enumeration<'_> {
         }
     }
 }
+
+#[path = "start.rs"]
+mod start;
+pub(super) use start::feasible_start;

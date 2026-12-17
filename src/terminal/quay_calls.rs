@@ -299,6 +299,7 @@ struct PartialRoute {
     route: Route,
     end: f64,
     value: f64,
+    sailing_time: f64,
 }
 
 fn fastest_legs(ship: &Ship) -> Vec<f64> {
@@ -312,6 +313,11 @@ fn fastest_legs(ship: &Ship) -> Vec<f64> {
         .collect()
 }
 
+struct BeamPolicy {
+    width: usize,
+    sailing_bias: f64,
+}
+
 fn extend_route(
     p: &Problem,
     ship: &Ship,
@@ -319,7 +325,10 @@ fn extend_route(
     blockers: &[Occupation],
     fastest: &[f64],
     beam: &[PartialRoute],
-    width: usize,
+    BeamPolicy {
+        width,
+        sailing_bias,
+    }: BeamPolicy,
 ) -> Vec<PartialRoute> {
     let call = ship.calls[j];
     let options = positions(p, call, ship.length, blockers);
@@ -330,6 +339,7 @@ fn extend_route(
         end: f64,
         value: f64,
         rank: f64,
+        sailing_time: f64,
     }
     let mut next: Vec<Proposal> = Vec::with_capacity(width + 1);
     for (parent, partial) in beam.iter().enumerate() {
@@ -362,7 +372,9 @@ fn extend_route(
                         duration,
                         if j == 0 { start } else { arrival },
                     );
-                let rank = value + remaining_delay(p, ship, end, j, fastest);
+                let sailing_time = partial.sailing_time + option.duration;
+                let rank =
+                    value + remaining_delay(p, ship, end, j, fastest) + sailing_bias * sailing_time;
                 if !rank.is_finite() || (next.len() == width && rank >= next[width - 1].rank) {
                     continue;
                 }
@@ -371,7 +383,13 @@ fn extend_route(
                     .iter()
                     .position(|candidate| (candidate.end - end).abs() <= TOLERANCE)
                 {
-                    if next[existing].value <= value {
+                    let incumbent_rank = &next[existing];
+                    let dominated = if sailing_bias == 0. {
+                        incumbent_rank.value <= value
+                    } else {
+                        incumbent_rank.rank <= rank
+                    };
+                    if dominated {
                         continue;
                     }
                     next.remove(existing);
@@ -386,6 +404,7 @@ fn extend_route(
                         end,
                         value,
                         rank,
+                        sailing_time,
                     },
                 );
                 next.truncate(width);
@@ -403,6 +422,7 @@ fn extend_route(
                 route,
                 end: proposal.end,
                 value: proposal.value,
+                sailing_time: proposal.sailing_time,
             }
         })
         .collect()
@@ -413,6 +433,7 @@ fn insert_ship(
     ship: &Ship,
     occupancy: &[Vec<Occupation>],
     width: usize,
+    sailing_bias: f64,
     budget: &mut Budget,
 ) -> Option<Route> {
     let fastest = fastest_legs(ship);
@@ -421,7 +442,18 @@ fn insert_ship(
         if !budget.tick() {
             return None;
         }
-        beam = extend_route(p, ship, j, &occupancy[call.port], &fastest, &beam, width);
+        beam = extend_route(
+            p,
+            ship,
+            j,
+            &occupancy[call.port],
+            &fastest,
+            &beam,
+            BeamPolicy {
+                width,
+                sailing_bias,
+            },
+        );
         if beam.is_empty() {
             return None;
         }
@@ -454,6 +486,7 @@ fn interleave(
     order: &[(f64, usize)],
     routes: &mut [Route],
     occupancy: &mut [Vec<Occupation>],
+    sailing_bias: f64,
     budget: &mut Budget,
 ) -> Option<()> {
     let fastest: Vec<_> = order
@@ -476,8 +509,19 @@ fn interleave(
         let j = partials[k].route.visits.len();
         let call = ship.calls[j];
         let occupancy = &mut occupancy[call.port];
-        partials[k] =
-            extend_route(p, ship, j, occupancy, &fastest[k], &partials[k..=k], 1).pop()?;
+        partials[k] = extend_route(
+            p,
+            ship,
+            j,
+            occupancy,
+            &fastest[k],
+            &partials[k..=k],
+            BeamPolicy {
+                width: 1,
+                sailing_bias,
+            },
+        )
+        .pop()?;
         let visit = partials[k].route.visits[j];
         add_call(p, ship.length, call, visit, occupancy);
         priority[k] = if let Some(next) = ship.calls.get(j + 1) {
@@ -513,11 +557,14 @@ pub fn solve(
     let mut incumbent = initial
         .map(|s| check(p, s).map(|v| (v, s.clone())))
         .transpose()?;
+    let cold = cfg!(feature = "quay-calls-search") && initial.is_none() && !budget.construct_only();
     let n = p.ships.len();
     let mut state = budget.seed();
     let mut iteration = 0;
     let mut adaptation = 0;
     let mut last_improvement = 0;
+    #[cfg(feature = "quay-calls-search")]
+    let mut starts = Vec::with_capacity(4);
     while iteration - last_improvement < 1200 + 16 * n && budget.tick() {
         let mut resources: Vec<_> = p
             .ports
@@ -529,49 +576,56 @@ pub fn solve(
             })
             .collect();
         let previous = incumbent.as_ref();
+        let diversify = cold && (2..6).contains(&iteration);
+        let sailing_bias = if diversify {
+            [0., 0., 1., -0.25, 2., -1.][iteration]
+        } else {
+            0.
+        };
         let mut rebuild = (0..n).collect::<Vec<_>>();
-        let mut routes =
-            if let Some((_, s)) = previous.filter(|_| iteration != 1 && iteration % 45 != 0) {
-                let anchors = 1 + iteration % 3;
-                let anchor_ship = (0..anchors)
-                    .map(|_| random(&mut state) as usize % n)
-                    .map(|i| {
-                        let penalties = p.ships[i]
-                            .calls
-                            .iter()
-                            .zip(&s.routes[i].visits)
-                            .map(|(&c, v)| finish_cost(p, c, v.start + handling(p, c, v.position)))
-                            .sum::<f64>();
-                        (i, penalties)
-                    })
-                    .max_by(|a, b| a.1.total_cmp(&b.1))
-                    .unwrap()
-                    .0;
-                let anchor_call = random(&mut state) as usize % p.ships[anchor_ship].calls.len();
-                let port = p.ships[anchor_ship].calls[anchor_call].port;
-                let start = s.routes[anchor_ship].visits[anchor_call].start;
-                rebuild.sort_by_cached_key(|&i| {
-                    let d = p.ships[i]
+        let mut routes = if let Some((_, s)) =
+            previous.filter(|_| iteration != 1 && !diversify && iteration % 45 != 0)
+        {
+            let anchors = 1 + iteration % 3;
+            let anchor_ship = (0..anchors)
+                .map(|_| random(&mut state) as usize % n)
+                .map(|i| {
+                    let penalties = p.ships[i]
                         .calls
                         .iter()
                         .zip(&s.routes[i].visits)
-                        .filter(|(c, _)| c.port == port)
-                        .map(|(_, v)| (v.start - start).abs())
-                        .fold(f64::INFINITY, f64::min);
-                    (
-                        i != anchor_ship,
-                        (d as u64).saturating_add(random(&mut state) % 23),
-                    )
-                });
-                let count = 1 + random(&mut state) as usize % n.min(3 + adaptation);
-                for &i in &rebuild[count..] {
-                    add_route(p, &p.ships[i], &s.routes[i], &mut resources);
-                }
-                rebuild.truncate(count);
-                s.routes.clone()
-            } else {
-                vec![Route::default(); n]
-            };
+                        .map(|(&c, v)| finish_cost(p, c, v.start + handling(p, c, v.position)))
+                        .sum::<f64>();
+                    (i, penalties)
+                })
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap()
+                .0;
+            let anchor_call = random(&mut state) as usize % p.ships[anchor_ship].calls.len();
+            let port = p.ships[anchor_ship].calls[anchor_call].port;
+            let start = s.routes[anchor_ship].visits[anchor_call].start;
+            rebuild.sort_by_cached_key(|&i| {
+                let d = p.ships[i]
+                    .calls
+                    .iter()
+                    .zip(&s.routes[i].visits)
+                    .filter(|(c, _)| c.port == port)
+                    .map(|(_, v)| (v.start - start).abs())
+                    .fold(f64::INFINITY, f64::min);
+                (
+                    i != anchor_ship,
+                    (d as u64).saturating_add(random(&mut state) % 23),
+                )
+            });
+            let count = 1 + random(&mut state) as usize % n.min(3 + adaptation);
+            for &i in &rebuild[count..] {
+                add_route(p, &p.ships[i], &s.routes[i], &mut resources);
+            }
+            rebuild.truncate(count);
+            s.routes.clone()
+        } else {
+            vec![Route::default(); n]
+        };
         let mut order = rebuild
             .into_iter()
             .map(|i| {
@@ -583,16 +637,28 @@ pub fn solve(
                 (p.ships[i].calls[0].earliest + noise, i)
             })
             .collect::<Vec<_>>();
+        if diversify {
+            for (priority, i) in &mut order {
+                let ship = &p.ships[*i];
+                *priority = match iteration {
+                    2 => ship.calls[0].expected_finish - ship.calls[0].minimum_handling,
+                    3 => -ship.length,
+                    4 => -ship.calls[0].earliest,
+                    _ => *priority,
+                };
+            }
+        }
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
-        if iteration % 5 == 1 {
-            if interleave(p, &order, &mut routes, &mut resources, budget).is_none() {
+        if iteration % 5 == 1 || iteration == 4 && diversify {
+            if interleave(p, &order, &mut routes, &mut resources, sailing_bias, budget).is_none() {
                 return Ok(incumbent.map(|(_, s)| s));
             }
         } else {
             let width = if iteration == 0 { 3 } else { 2 + iteration % 4 };
             for (_, i) in order {
                 let ship = &p.ships[i];
-                let Some(route) = insert_ship(p, ship, &resources, width, budget) else {
+                let Some(route) = insert_ship(p, ship, &resources, width, sailing_bias, budget)
+                else {
                     return Ok(incumbent.map(|(_, s)| s));
                 };
                 add_route(p, ship, &route, &mut resources);
@@ -601,6 +667,10 @@ pub fn solve(
         }
         let candidate = Solution { routes };
         let value = check(p, &candidate)?;
+        #[cfg(feature = "quay-calls-search")]
+        if diversify {
+            starts.push((value, candidate.clone()));
+        }
         if previous.is_none_or(|(best, _)| value < *best - 1e-7) {
             budget.record(value);
             incumbent = Some((value, candidate));
@@ -609,7 +679,40 @@ pub fn solve(
         } else {
             adaptation = (adaptation + 1).min(10);
         }
-        if (budget.construct_only() && iteration > 0) || value == 0. {
+        #[cfg(feature = "quay-calls-search")]
+        if diversify && iteration == 5 && value > 0. {
+            // Check the whole portfolio before any dense refinement. Keep the
+            // two lowest-cost starts, excluding identical routes.
+            starts.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let first = starts.remove(0);
+            let second = starts.drain(..).find(|(_, candidate)| {
+                candidate.routes.iter().zip(&first.1.routes).any(|(a, b)| {
+                    a.speeds != b.speeds
+                        || a.visits
+                            .iter()
+                            .zip(&b.visits)
+                            .any(|(a, b)| a.position != b.position || a.start != b.start)
+                })
+            });
+            for candidate in std::iter::once(first).chain(second) {
+                if budget.stopped() {
+                    break;
+                }
+                let (score, route) = search::polish_start(p, candidate, budget);
+                if incumbent
+                    .as_ref()
+                    .is_none_or(|(best, _)| score < *best - 1e-7)
+                {
+                    budget.record(score);
+                    incumbent = Some((score, route));
+                    adaptation = 0;
+                    last_improvement = iteration;
+                }
+            }
+        }
+        if (budget.construct_only() && iteration > 0)
+            || incumbent.as_ref().is_some_and(|(best, _)| *best == 0.)
+        {
             break;
         }
         iteration += 1;

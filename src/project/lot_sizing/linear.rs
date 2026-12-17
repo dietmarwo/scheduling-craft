@@ -1,6 +1,7 @@
 // Two-phase simplex for the bounded continuous subproblems in lot sizing.
 // The last two rows are the objective and the feasibility objective. The
 // last two columns are the artificial variable and the right-hand side.
+use super::StartFailure;
 use crate::Budget;
 
 const TOLERANCE: f64 = 1e-10;
@@ -10,7 +11,7 @@ pub(super) fn maximize(
     mut constraints: Vec<(Vec<f64>, f64)>,
     objective: &[f64],
     budget: &Budget,
-) -> Option<Vec<f64>> {
+) -> Result<Vec<f64>, StartFailure> {
     let rows = constraints.len();
     let columns = objective.len();
     let rhs = columns + 1;
@@ -21,21 +22,21 @@ pub(super) fn maximize(
     for (coefficients, bound) in &mut constraints {
         // Normalize for the pivot tolerance, without changing the feasible set.
         if !bound.is_finite() || coefficients.iter().any(|value| !value.is_finite()) {
-            return None;
+            return Err(StartFailure::Numerical);
         }
         let scale = coefficients.iter().fold(0.0_f64, |a, b| a.max(b.abs()));
         let scale = if scale > 0.0 { scale } else { 1.0 };
         let mut row: Vec<_> = coefficients.iter().map(|value| value / scale).collect();
         let bound = *bound / scale;
         if !bound.is_finite() {
-            return None;
+            return Err(StartFailure::Numerical);
         }
         row.extend([-1.0, bound]);
         tableau.push(row);
     }
     let scale = objective.iter().fold(1.0_f64, |a, b| a.max(b.abs()));
     if !scale.is_finite() {
-        return None;
+        return Err(StartFailure::Numerical);
     }
     tableau.push(
         objective
@@ -53,12 +54,14 @@ pub(super) fn maximize(
         pivots: 0,
         budget,
     };
-    let lowest_rhs = (0..rows).min_by(|&i, &j| lp.values[i][rhs].total_cmp(&lp.values[j][rhs]))?;
+    let lowest_rhs = (0..rows)
+        .min_by(|&i, &j| lp.values[i][rhs].total_cmp(&lp.values[j][rhs]))
+        .ok_or(StartFailure::Numerical)?;
     if lp.values[lowest_rhs][rhs] < -TOLERANCE {
         lp.pivot(lowest_rhs, columns)?;
         lp.optimize(rows + 1, None)?;
         if lp.values[rows + 1][rhs] < -TOLERANCE {
-            return None;
+            return Err(StartFailure::QuantityInfeasible);
         }
         if let Some(row) = lp.basic.iter().position(|&variable| variable == auxiliary) {
             if let Some(column) = (0..=columns)
@@ -76,7 +79,10 @@ pub(super) fn maximize(
             solution[variable] = lp.values[row][rhs].max(0.0);
         }
     }
-    Some(solution)
+    if lp.values.iter().flatten().any(|value| !value.is_finite()) {
+        return Err(StartFailure::Numerical);
+    }
+    Ok(solution)
 }
 
 struct Tableau<'a> {
@@ -88,13 +94,16 @@ struct Tableau<'a> {
 }
 
 impl Tableau<'_> {
-    fn pivot(&mut self, leaving: usize, entering: usize) -> Option<()> {
-        if self.pivots == PIVOT_LIMIT || self.budget.interrupted() {
-            return None;
+    fn pivot(&mut self, leaving: usize, entering: usize) -> Result<(), StartFailure> {
+        if self.budget.interrupted() {
+            return Err(StartFailure::Interrupted);
+        }
+        if self.pivots == PIVOT_LIMIT {
+            return Err(StartFailure::Numerical);
         }
         self.pivots += 1;
         let (before, rest) = self.values.split_at_mut(leaving);
-        let (pivot, after) = rest.split_first_mut()?;
+        let (pivot, after) = rest.split_first_mut().ok_or(StartFailure::Numerical)?;
         let inverse = 1.0 / pivot[entering];
         for row in before.iter_mut().chain(after) {
             let factor = row[entering] * inverse;
@@ -110,10 +119,10 @@ impl Tableau<'_> {
         }
         pivot[entering] = inverse;
         std::mem::swap(&mut self.basic[leaving], &mut self.nonbasic[entering]);
-        Some(())
+        Ok(())
     }
 
-    fn optimize(&mut self, objective: usize, excluded: Option<usize>) -> Option<()> {
+    fn optimize(&mut self, objective: usize, excluded: Option<usize>) -> Result<(), StartFailure> {
         let rhs = self.nonbasic.len();
         loop {
             // Bland's rule makes degenerate choices deterministic and avoids cycling.
@@ -127,7 +136,7 @@ impl Tableau<'_> {
                 .min_by_key(|&(_, variable)| variable)
                 .map(|(column, _)| column);
             let Some(column) = entering else {
-                return Some(());
+                return Ok(());
             };
             let leaving = (0..self.basic.len())
                 .filter(|&row| self.values[row][column] > TOLERANCE)
@@ -136,7 +145,8 @@ impl Tableau<'_> {
                     ratio(i)
                         .total_cmp(&ratio(j))
                         .then_with(|| self.basic[i].cmp(&self.basic[j]))
-                })?;
+                })
+                .ok_or(StartFailure::Numerical)?;
             self.pivot(leaving, column)?;
         }
     }

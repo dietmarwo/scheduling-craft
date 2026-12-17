@@ -661,10 +661,11 @@ fn improve_neighborhoods(
     problem: &Problem,
     incumbent: &mut Option<(f64, Solution)>,
     budget: &mut Budget,
+    attempts: usize,
 ) {
     let mut state = budget.seed();
     let n = problem.ships.len();
-    for attempt in 0..3 * n {
+    for attempt in 0..attempts {
         if budget.stopped() {
             break;
         }
@@ -719,6 +720,25 @@ fn improve_neighborhoods(
     }
 }
 
+pub(super) fn polish_start(
+    problem: &Problem,
+    candidate: (f64, Solution),
+    budget: &mut Budget,
+) -> (f64, Solution) {
+    let calls = problem.ships.iter().map(|s| s.calls.len()).sum::<usize>();
+    let fixed = problem.ports.iter().map(|p| p.fixed.len()).sum::<usize>();
+    if calls > MAX_VISITS || calls + fixed > 2 * MAX_VISITS || problem.ports.len() > 2 * MAX_VISITS
+    {
+        return candidate;
+    }
+    let mut local = Some(candidate);
+    polish::improve(problem, &mut local, budget);
+    if calls >= 16 && problem.ships.len() >= 5 {
+        improve_neighborhoods(problem, &mut local, budget, 1);
+    }
+    local.unwrap()
+}
+
 /// Dispatch a bounded search for instances small enough for a dense relaxation.
 pub(super) fn improve(
     problem: &Problem,
@@ -747,7 +767,7 @@ pub(super) fn improve(
     polish::improve(problem, incumbent, budget);
     if calls >= 16 && problem.ships.len() >= 5 {
         neighborhood::improve(problem, incumbent, budget);
-        improve_neighborhoods(problem, incumbent, budget);
+        improve_neighborhoods(problem, incumbent, budget, 3 * problem.ships.len());
     }
     improve_relaxation(problem, incumbent, budget, u64::MAX);
 }
@@ -929,6 +949,41 @@ mod tests {
         let (score, solution) = incumbent.unwrap();
         assert_eq!(score, 6.);
         assert_eq!(solution.routes[0].speeds, [0]);
+    }
+
+    #[test]
+    fn construction_bias_generates_distinct_feasible_sailing_choices() {
+        let mut problem = instance(vec![cargo(
+            vec![call(0, 0., 1.), call(1, 3., 4.)],
+            vec![vec![travel(1.), travel(3.)]],
+        )]);
+        problem.waiting_weight = 0.;
+        problem.handling_weight = 0.;
+        problem.delay_weight = 0.;
+        problem.late_weight = 0.;
+        let mut budget = Budget::new(2., 100, 41);
+        let occupancy = vec![vec![]; problem.ports.len()];
+        for (bias, expected) in [(1., 0), (-1., 1)] {
+            let route = super::super::insert_ship(
+                &problem,
+                &problem.ships[0],
+                &occupancy,
+                2,
+                bias,
+                &mut budget,
+            )
+            .unwrap();
+            assert_eq!(route.speeds, vec![expected]);
+            assert_eq!(
+                check(
+                    &problem,
+                    &Solution {
+                        routes: vec![route]
+                    }
+                ),
+                Ok(0.)
+            );
+        }
     }
 
     #[test]

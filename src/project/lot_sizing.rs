@@ -771,6 +771,24 @@ pub fn solve(
     let mut paths_exhausted = false;
     loop {
         #[cfg(feature = "lot-sizing-search")]
+        if trial == 1 && best.is_none() && (p.machines.len() > 1 || p.demands.len() > 2) {
+            match search::feasible_start(p, budget.seed(), budget) {
+                Ok(candidate) => {
+                    let cost = evaluate(&candidate)?;
+                    budget.record(cost);
+                    last_change = budget.moves();
+                    best_cost = cost;
+                    working_cost = cost;
+                    working = Some(candidate.clone());
+                    best = Some(candidate);
+                    if budget.construct_only() || cost <= EPS {
+                        break;
+                    }
+                }
+                Err(reason) => budget.decision(21, reason as u64, 0),
+            }
+        }
+        #[cfg(feature = "lot-sizing-search")]
         if trial == 1 && !budget.construct_only() {
             let before = best_cost;
             let paths = search::paths(p, &mut best, &mut best_cost, budget);
@@ -864,6 +882,7 @@ pub fn solve(
         #[cfg(feature = "lot-sizing-search")]
         let candidate = if reoptimize && trial % 64 == 2 {
             search::quantities(p, &candidate, budget)
+                .ok()
                 .filter(|optimized| {
                     check(p, optimized).is_ok_and(|cost| {
                         check(p, &candidate).map_or(true, |original| cost + EPS < original)
@@ -1129,6 +1148,57 @@ mod tests {
 
     #[cfg(feature = "lot-sizing-search")]
     #[test]
+    fn constructs_before_a_shared_deadline_and_keeps_warm_start_on_cancel() {
+        let p = Problem {
+            demands: vec![vec![0.0, 3.0], vec![0.0, 1.0]],
+            holding_costs: vec![2.0, 1.0],
+            minimum_lots: vec![0.0; 2],
+            production_limits: vec![vec![1.0, 2.0], vec![1.0, 1.0]],
+            machines: vec![
+                Machine {
+                    periods: vec![
+                        Period {
+                            capacity: 1.0,
+                            processing_times: vec![1.0; 2],
+                            setup_limits: vec![1, 0],
+                        };
+                        2
+                    ],
+                    setup_times: vec![vec![0.0; 2]; 2],
+                    setup_costs: vec![vec![0.0; 2]; 2],
+                },
+                Machine {
+                    periods: vec![
+                        Period {
+                            capacity: 1.0,
+                            processing_times: vec![1.0; 2],
+                            setup_limits: vec![0, 1],
+                        },
+                        Period {
+                            capacity: 1.0,
+                            processing_times: vec![1.0; 2],
+                            setup_limits: vec![1, 1],
+                        },
+                    ],
+                    setup_times: vec![vec![0.0; 2]; 2],
+                    setup_costs: vec![vec![0.0; 2]; 2],
+                },
+            ],
+        };
+        let mut budget = Budget::new(1.0, 100, 7).construction();
+        let schedule = solve(&p, None, &mut budget).unwrap().unwrap();
+        let objective = check(&p, &schedule).unwrap();
+        assert!((objective - 3.0).abs() < EPS);
+        let cancellation = crate::Cancellation::default();
+        cancellation.cancel();
+        let mut budget = Budget::new(1.0, 100, 7).with_cancellation(cancellation);
+        let retained = solve(&p, Some(&schedule), &mut budget).unwrap().unwrap();
+        assert_eq!(check(&p, &retained).unwrap(), objective);
+        assert_eq!(budget.moves(), 0);
+    }
+
+    #[cfg(feature = "lot-sizing-search")]
+    #[test]
     fn optimizes_quantities_across_a_carried_setup() {
         let mut p = example();
         p.machines[0].periods[0].capacity = 1.75;
@@ -1149,7 +1219,10 @@ mod tests {
         assert_eq!(check(&p, &solution).unwrap(), 3.0);
         assert_eq!(solution.machines[0].periods[1][0].quantity, 0.25);
         p.machines[0].periods[0].capacity -= 0.125;
-        assert!(search::quantities(&p, &path, &budget).is_none());
+        assert!(matches!(
+            search::quantities(&p, &path, &budget),
+            Err(search::StartFailure::QuantityInfeasible)
+        ));
     }
 
     #[cfg(feature = "lot-sizing-search")]
@@ -1189,7 +1262,10 @@ mod tests {
         let solution = search::quantities(&p, &path, &budget).unwrap();
         assert_eq!(check(&p, &solution).unwrap(), 0.5);
         p.production_limits[0][0] = 0.375;
-        assert!(search::quantities(&p, &path, &budget).is_none());
+        assert!(matches!(
+            search::quantities(&p, &path, &budget),
+            Err(search::StartFailure::QuantityInfeasible)
+        ));
     }
 
     #[cfg(feature = "lot-sizing-search")]

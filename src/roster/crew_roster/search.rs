@@ -47,6 +47,7 @@ struct Enumerate<'a> {
     columns: &'a mut Vec<Column>,
     remaining_columns: &'a mut usize,
     remaining_nodes: &'a mut usize,
+    limit: u64,
     budget: &'a mut Budget,
     ticks: u8,
 }
@@ -60,7 +61,7 @@ impl Enumerate<'_> {
         usage: Usage,
     ) -> bool {
         let p = self.problem;
-        if *self.remaining_nodes == 0 {
+        if *self.remaining_nodes == 0 || self.budget.moves() >= self.limit {
             return false;
         }
         *self.remaining_nodes -= 1;
@@ -119,12 +120,13 @@ fn make_columns(
     p: &Problem,
     chronological: &[usize],
     budget: &mut Budget,
+    limit: u64,
 ) -> Option<Vec<MemberColumns>> {
     let mut rows = Vec::with_capacity(p.crew.len());
     let mut remaining_columns = MAX_COLUMNS;
     let mut remaining_nodes = MAX_NODES;
     for (member, crew) in p.crew.iter().enumerate() {
-        if !budget.tick() {
+        if budget.moves() >= limit || !budget.tick() {
             return None;
         }
         let available = chronological
@@ -154,6 +156,7 @@ fn make_columns(
             columns: &mut columns,
             remaining_columns: &mut remaining_columns,
             remaining_nodes: &mut remaining_nodes,
+            limit,
             budget,
             ticks: 0,
         })
@@ -195,9 +198,169 @@ struct Master<'a> {
     incumbent_objective: Option<f64>,
     budget: &'a mut Budget,
     ticks: u8,
+    limit: u64,
+    last_gain: u64,
+    repairs: usize,
+}
+
+/// Reoptimize a small set of crew members against demand left by the fixed rosters.
+fn reopen(
+    p: &Problem,
+    incumbent: &Solution,
+    budget: &mut Budget,
+    attempt: usize,
+) -> Option<Solution> {
+    let mut residual: Vec<_> = p.pairings.iter().map(|pair| pair.demand).collect();
+    for &j in incumbent.rosters.iter().flatten() {
+        residual[j] -= 1;
+    }
+    let mut targets = Vec::new();
+    for (j, (&left, pair)) in residual.iter().zip(&p.pairings).enumerate() {
+        if left == 0 || pair.uncovered_minutes == 0 {
+            continue;
+        }
+        if !budget.tick() {
+            return None;
+        }
+        let support = p
+            .crew
+            .iter()
+            .enumerate()
+            .filter(|&(i, c)| eligible(c, pair) && !incumbent.rosters[i].contains(&j))
+            .count();
+        if support > 0 {
+            targets.push((support, Reverse(pair.uncovered_minutes), j));
+        }
+    }
+    targets.sort_unstable();
+    let &(_, _, target) = targets.get(attempt % targets.len().max(1))?;
+    let mut anchors = p
+        .crew
+        .iter()
+        .enumerate()
+        .filter(|&(i, c)| {
+            eligible(c, &p.pairings[target]) && !incumbent.rosters[i].contains(&target)
+        })
+        .map(|(i, _)| i)
+        .collect::<Vec<_>>();
+    anchors.sort_unstable_by_key(|&i| (incumbent.rosters[i].len(), i));
+    let anchor = anchors[(attempt / targets.len()) % anchors.len()];
+    let mut peers: Vec<_> = (0..p.crew.len()).filter(|&i| i != anchor).collect();
+    peers.sort_by_cached_key(|&i| {
+        let shared = incumbent.rosters[anchor]
+            .iter()
+            .filter(|&&j| {
+                eligible(&p.crew[i], &p.pairings[j]) && !incumbent.rosters[i].contains(&j)
+            })
+            .count();
+        (
+            Reverse(shared),
+            !eligible(&p.crew[i], &p.pairings[target]),
+            i,
+        )
+    });
+    let selected: Vec<_> = std::iter::once(anchor)
+        .chain(peers.into_iter().take(2))
+        .collect();
+    let mut pairings: Vec<_> = selected
+        .iter()
+        .flat_map(|&i| incumbent.rosters[i].iter().copied())
+        .collect();
+    pairings.sort_unstable();
+    pairings.dedup();
+    if pairings.len() >= 12 {
+        return None;
+    }
+    for &i in &selected {
+        for &j in &incumbent.rosters[i] {
+            residual[j] += 1;
+        }
+    }
+    pairings.push(target);
+    pairings.sort_unstable();
+    pairings.dedup();
+    for (_, _, j) in targets {
+        if pairings.len() >= 12 {
+            break;
+        }
+        if !pairings.contains(&j)
+            && selected
+                .iter()
+                .any(|&i| eligible(&p.crew[i], &p.pairings[j]))
+        {
+            pairings.push(j);
+        }
+    }
+    let local = Problem {
+        crew: selected.iter().map(|&i| p.crew[i].clone()).collect(),
+        pairings: pairings
+            .iter()
+            .map(|&j| {
+                let mut pair = p.pairings[j].clone();
+                pair.demand = residual[j];
+                pair
+            })
+            .collect(),
+        rules: p.rules.clone(),
+        horizon_days: p.horizon_days,
+        rest_tail_minutes: p.rest_tail_minutes,
+    };
+    let start = Solution {
+        rosters: selected
+            .iter()
+            .map(|&i| {
+                incumbent.rosters[i]
+                    .iter()
+                    .map(|j| pairings.iter().position(|k| j == k).unwrap())
+                    .collect()
+            })
+            .collect(),
+    };
+    let initial = check(&local, &start).ok()?;
+    let limit = budget.moves().saturating_add(2048);
+    let result = optimize(&local, Some(start), budget, limit).ok()??;
+    if check(&local, &result).ok()? >= initial {
+        return None;
+    }
+    let mut candidate = incumbent.clone();
+    for (i, route) in selected.into_iter().zip(result.rosters) {
+        candidate.rosters[i] = route.into_iter().map(|j| pairings[j]).collect();
+    }
+    Some(candidate)
 }
 
 impl Master<'_> {
+    fn accept(&mut self, solution: Solution) {
+        let Ok(objective) = check(self.problem, &solution) else {
+            return;
+        };
+        if self.incumbent_objective.is_none_or(|old| objective < old) {
+            self.incumbent_coverage = Some(covered(self.problem, &solution));
+            self.incumbent = Some(solution);
+            self.incumbent_objective = Some(objective);
+            self.last_gain = self.budget.moves();
+            if self.limit == u64::MAX {
+                self.budget.record(objective);
+            }
+        }
+    }
+
+    fn reopen_on_plateau(&mut self) {
+        if self.limit == u64::MAX
+            && self.repairs < 12
+            && self.budget.moves().saturating_sub(self.last_gain)
+                >= 16_384 * (self.repairs + 1) as u64
+            && !self.budget.stopped()
+        {
+            if let Some(current) = &self.incumbent {
+                if let Some(candidate) = reopen(self.problem, current, self.budget, self.repairs) {
+                    self.accept(candidate);
+                }
+            }
+            self.repairs += 1;
+        }
+    }
+
     fn search(&mut self, depth: usize, coverage: u64, saturated: u64) -> Result<(), String> {
         if depth == self.rows.len() {
             if self.incumbent_coverage.is_none_or(|old| coverage > old) {
@@ -206,16 +369,7 @@ impl Master<'_> {
                     rosters[row.member] = bits(mask).map(|j| self.chronological[j]).collect();
                 }
                 let solution = Solution { rosters };
-                // A candidate that fails the check is dropped, never an error.
-                let Ok(objective) = check(self.problem, &solution) else {
-                    return Ok(());
-                };
-                self.incumbent_coverage = Some(coverage);
-                if self.incumbent_objective.is_none_or(|old| objective < old) {
-                    self.incumbent = Some(solution);
-                    self.incumbent_objective = Some(objective);
-                    self.budget.record(objective);
-                }
+                self.accept(solution);
             }
             return Ok(());
         }
@@ -228,7 +382,8 @@ impl Master<'_> {
             .sum::<u64>();
         let bound = coverage + support_bound.min(self.suffix_coverage[depth]);
         for index in 0..self.rows[depth].columns.len() {
-            if !self.budget.tick_small(&mut self.ticks) {
+            self.reopen_on_plateau();
+            if self.budget.moves() >= self.limit || !self.budget.tick_small(&mut self.ticks) {
                 break;
             }
             let column = self.rows[depth].columns[index];
@@ -259,10 +414,50 @@ impl Master<'_> {
     }
 }
 
+fn covered(p: &Problem, solution: &Solution) -> u64 {
+    solution
+        .rosters
+        .iter()
+        .flatten()
+        .map(|&i| u64::from(p.pairings[i].uncovered_minutes))
+        .sum()
+}
+
 pub(super) fn improve(
+    p: &Problem,
+    mut incumbent: Option<Solution>,
+    budget: &mut Budget,
+) -> Result<Option<Solution>, String> {
+    if !budget.construct_only() {
+        for attempt in 0..4 {
+            if budget.stopped() {
+                break;
+            }
+            let Some(current) = &incumbent else {
+                break;
+            };
+            let current_cost = check(p, current)?;
+            if current_cost == 0. {
+                break;
+            }
+            if let Some(candidate) = reopen(p, current, budget, attempt) {
+                if let Ok(cost) = check(p, &candidate) {
+                    if cost < current_cost {
+                        budget.record(cost);
+                        incumbent = Some(candidate);
+                    }
+                }
+            }
+        }
+    }
+    optimize(p, incumbent, budget, u64::MAX)
+}
+
+fn optimize(
     p: &Problem,
     incumbent: Option<Solution>,
     budget: &mut Budget,
+    limit: u64,
 ) -> Result<Option<Solution>, String> {
     if budget.construct_only() || budget.stopped() || p.crew.len() > MAX_CREW {
         return Ok(incumbent);
@@ -282,7 +477,8 @@ pub(super) fn improve(
         return Ok(incumbent);
     }
     chronological.sort_unstable_by_key(|&i| (p.pairings[i].departure, i));
-    let Some(rows) = make_columns(p, &chronological, budget) else {
+    let last_gain = budget.moves();
+    let Some(rows) = make_columns(p, &chronological, budget, limit) else {
         return Ok(incumbent);
     };
 
@@ -296,13 +492,7 @@ pub(super) fn improve(
         }
         suffix_coverage[depth] = suffix_coverage[depth + 1] + row.columns[0].coverage;
     }
-    let incumbent_coverage = incumbent.as_ref().map(|s| {
-        s.rosters
-            .iter()
-            .flatten()
-            .map(|&i| u64::from(p.pairings[i].uncovered_minutes))
-            .sum()
-    });
+    let incumbent_coverage = incumbent.as_ref().map(|s| covered(p, s));
     let mut master = Master {
         problem: p,
         weights: chronological
@@ -323,6 +513,9 @@ pub(super) fn improve(
         incumbent_coverage,
         budget,
         ticks: 0,
+        limit,
+        last_gain,
+        repairs: 0,
     };
     master.search(0, 0, 0)?;
     Ok(master.incumbent)
