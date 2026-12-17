@@ -571,17 +571,10 @@ pub fn solve(
                 break;
             }
         }
-        #[cfg(feature = "surgery-search")]
-        if p.patients.len() <= 10
-            && attempt == 15
-            && !budget.construct_only()
-            && search::improve(p, &choices, &mut best, budget)
-        {
-            break;
-        }
     }
+    // Run after the unchanged baseline so the search cannot consume its budget.
     #[cfg(feature = "surgery-search")]
-    if p.patients.len() > 10 && !budget.construct_only() {
+    if !budget.construct_only() {
         search::improve(p, &choices, &mut best, budget);
     }
     Ok(best.map(|(_, solution)| solution))

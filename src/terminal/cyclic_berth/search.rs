@@ -254,7 +254,10 @@ impl Search<'_> {
                 placements: self.placements.clone(),
                 yard: self.yard.clone(),
             };
-            let value = check(self.problem, &candidate)?;
+            // A candidate that fails the check is dropped, never an error.
+            let Ok(value) = check(self.problem, &candidate) else {
+                return Ok(());
+            };
             if value < self.incumbent.0 {
                 self.budget.record(value);
                 *self.incumbent = (value, candidate);
@@ -484,10 +487,11 @@ pub(super) fn improve(
         placements: incumbent.1.placements.clone(),
         yard,
     };
-    let value = check(p, &candidate)?;
-    if value < incumbent.0 {
-        budget.record(value);
-        *incumbent = (value, candidate);
+    if let Ok(value) = check(p, &candidate) {
+        if value < incumbent.0 {
+            budget.record(value);
+            *incumbent = (value, candidate);
+        }
     }
 
     // Block potentials are non-positive. Prices of all blocks plus the sum of

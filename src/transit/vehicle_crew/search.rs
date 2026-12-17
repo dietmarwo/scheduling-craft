@@ -8,6 +8,7 @@ use std::collections::HashMap;
 const MAX_PARTS: usize = 4096;
 const MAX_DUTIES: usize = 65_536;
 const IMPOSSIBLE: usize = usize::MAX / 2;
+const MAX_MEMO: usize = 1 << 20;
 
 type Trips = u128;
 
@@ -203,6 +204,9 @@ impl CrewBound {
             if best == floor {
                 break;
             }
+        }
+        if self.memo.len() >= MAX_MEMO {
+            self.memo.clear();
         }
         self.memo.insert(mask, best);
         Some(best)

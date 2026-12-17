@@ -6,6 +6,8 @@ use std::cmp::Reverse;
 const MAX_PAIRINGS: usize = u64::BITS as usize;
 const MAX_CREW: usize = 64;
 const MAX_COLUMNS: usize = 131_072;
+// Prefixes are not pruned by legality, so bound the enumeration tree too.
+const MAX_NODES: usize = 2 * MAX_COLUMNS;
 
 #[derive(Clone, Copy)]
 struct Column {
@@ -44,6 +46,7 @@ struct Enumerate<'a> {
     chronological: &'a [usize],
     columns: &'a mut Vec<Column>,
     remaining_columns: &'a mut usize,
+    remaining_nodes: &'a mut usize,
     budget: &'a mut Budget,
     ticks: u8,
 }
@@ -57,6 +60,10 @@ impl Enumerate<'_> {
         usage: Usage,
     ) -> bool {
         let p = self.problem;
+        if *self.remaining_nodes == 0 {
+            return false;
+        }
+        *self.remaining_nodes -= 1;
         if legal(p, self.member, route) {
             if *self.remaining_columns == 0 {
                 return false;
@@ -115,6 +122,7 @@ fn make_columns(
 ) -> Option<Vec<MemberColumns>> {
     let mut rows = Vec::with_capacity(p.crew.len());
     let mut remaining_columns = MAX_COLUMNS;
+    let mut remaining_nodes = MAX_NODES;
     for (member, crew) in p.crew.iter().enumerate() {
         if !budget.tick() {
             return None;
@@ -145,6 +153,7 @@ fn make_columns(
             chronological,
             columns: &mut columns,
             remaining_columns: &mut remaining_columns,
+            remaining_nodes: &mut remaining_nodes,
             budget,
             ticks: 0,
         })
@@ -197,7 +206,10 @@ impl Master<'_> {
                     rosters[row.member] = bits(mask).map(|j| self.chronological[j]).collect();
                 }
                 let solution = Solution { rosters };
-                let objective = check(self.problem, &solution)?;
+                // A candidate that fails the check is dropped, never an error.
+                let Ok(objective) = check(self.problem, &solution) else {
+                    return Ok(());
+                };
                 self.incumbent_coverage = Some(coverage);
                 if self.incumbent_objective.is_none_or(|old| objective < old) {
                     self.incumbent = Some(solution);

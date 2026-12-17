@@ -9,6 +9,7 @@ const MAX_SURGEONS: usize = 64;
 const MAX_ROOM_PLANS: usize = 50_000;
 const MAX_ENUMERATION_MOVES: u64 = 500_000;
 const MAX_PRICE_MOVES: u64 = 120_000;
+const MAX_VISITED: usize = 1 << 22;
 
 type Assignment = (usize, OptionData);
 
@@ -241,6 +242,7 @@ struct Selection<'a> {
     suffix_patients: Vec<u32>,
     suffix_cost: Vec<f64>,
     visited: Vec<HashMap<(u32, u64), f64>>,
+    visited_entries: usize,
     required: u32,
     chosen: Vec<usize>,
     poll: u8,
@@ -282,12 +284,22 @@ impl Selection<'_> {
             }
             return true;
         }
-        let visited = &mut self.visited[depth];
         let key = (patients, surgeons);
-        if visited.get(&key).is_some_and(|&previous| previous <= cost) {
+        if self.visited[depth]
+            .get(&key)
+            .is_some_and(|&previous| previous <= cost)
+        {
             return true;
         }
-        visited.insert(key, cost);
+        // The memo only prunes dominated states. Clearing it when full keeps
+        // memory bounded on long time-only runs and never prunes a better state.
+        if self.visited_entries >= MAX_VISITED {
+            self.visited.iter_mut().for_each(HashMap::clear);
+            self.visited_entries = 0;
+        }
+        if self.visited[depth].insert(key, cost).is_none() {
+            self.visited_entries += 1;
+        }
         let keep_surgeons = self
             .sessions
             .get(depth + 1)
@@ -478,6 +490,7 @@ pub(super) fn improve(
         suffix_patients,
         suffix_cost,
         visited: vec![HashMap::new(); p.rooms.len()],
+        visited_entries: 0,
         required,
         chosen: Vec::new(),
         poll: 0,
@@ -556,7 +569,7 @@ mod tests {
 
         let mut traces = Vec::new();
         for _ in 0..2 {
-            let mut budget = Budget::new(5.0, 1000, 41);
+            let mut budget = Budget::new(5.0, 10_000, 41);
             let solution = solve(&p, Some(&initial), &mut budget).unwrap().unwrap();
             assert_eq!(check(&p, &solution).unwrap(), -2.0);
             assert_eq!(solution.cases[0].as_ref().unwrap().incision, 13.0);
