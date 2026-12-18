@@ -1,0 +1,116 @@
+"""Fault injection for the optional lot-sizing reference worker."""
+import json
+import os
+import signal
+import subprocess
+import sys
+import unittest
+from time import monotonic
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from . import lot_warm_start as warm
+from .test_lot_reference import carry_fixture
+
+
+class WorkerTests(unittest.TestCase):
+    def test_process_failures_are_bounded_and_reaped(self):
+        real_popen = subprocess.Popen
+        cases = [
+            ("pass", "protocol_error", 0),
+            ("print('{')", "protocol_error", 0),
+            ("print('{}')", "protocol_error", 0),
+            ("print('{\"status\": [], \"solution\": []}')", "protocol_error", 0),
+            ("print('x' * 8192)", "protocol_error", None),
+            ("raise SystemExit(7)", "exit_error", 7),
+            ("import time; time.sleep(30)", "time_limit", None),
+            ("print('{\"status\": \"reference_unavailable\", \"solution\": null}')",
+             "reference_unavailable", 0),
+        ]
+        if os.name == "posix":
+            cases.append(("import os, signal; os.kill(os.getpid(), signal.SIGTERM)",
+                          "signal", -signal.SIGTERM))
+
+        for script, status, returncode in cases:
+            with self.subTest(status=status, script=script):
+                processes = []
+
+                def launch(_command, **kwargs):
+                    child = real_popen([sys.executable, "-c", script], **kwargs)
+                    processes.append(child)
+                    return child
+
+                with patch.object(warm.subprocess, "Popen", side_effect=launch), \
+                     patch.object(warm, "_MAX_REPLY_BYTES", 1024):
+                    started = monotonic()
+                    candidate, diagnostic = warm._independent_start({}, started + 0.5)
+                self.assertIsNone(candidate)
+                self.assertEqual(diagnostic["status"], status)
+                self.assertIsNotNone(processes[0].returncode)
+                self.assertEqual(diagnostic["returncode"], processes[0].returncode)
+                self.assertLess(diagnostic["elapsed_s"], 1.0)
+                if returncode is not None:
+                    self.assertEqual(diagnostic["returncode"], returncode)
+
+    def test_launch_failure_does_not_leak_private_error_text(self):
+        with patch.object(warm.subprocess, "Popen", side_effect=OSError("private data")):
+            candidate, diagnostic = warm._independent_start({}, monotonic() + 1)
+        self.assertIsNone(candidate)
+        self.assertEqual(diagnostic["status"], "launch_error")
+        self.assertNotIn("private data", json.dumps(diagnostic))
+
+
+class RecoveryTests(unittest.TestCase):
+    def test_failure_or_checked_start_flows_through_recovery(self):
+        import scheduling_craft as sc
+
+        problem, witness = carry_fixture()
+        empty = SimpleNamespace(solution=None, stop_reason="time_limit")
+        retained = SimpleNamespace(solution=witness, stop_reason="move_limit")
+        broken = json.loads(json.dumps(witness))
+        broken["machines"][0]["periods"][0][0]["quantity"] = float("nan")
+
+        for candidate, diagnostic_status, final, native_reject, handed_off in [
+            (None, "launch_error", retained, False, None),
+            (broken, "witness", retained, False, None),
+            (witness, "witness", retained, True, None),
+            (witness, "witness", empty, False, witness),
+        ]:
+            with self.subTest(status=diagnostic_status, native_reject=native_reject):
+                diagnostic = dict(status=diagnostic_status)
+                actual_check = sc.check
+                audits = [sc.Audit(False, None, "fixture")] if native_reject else []
+
+                def check_first(problem, candidate):
+                    return audits.pop() if audits else actual_check(problem, candidate)
+
+                with patch.object(warm, "_independent_start", return_value=(candidate, diagnostic)), \
+                     patch.object(sc, "solve", side_effect=[empty, final]) as solve, \
+                     patch.object(sc, "check", side_effect=check_first):
+                    result = warm.solve_with_reference(problem, 1)
+                self.assertEqual(solve.call_args.kwargs["initial"], handed_off)
+                self.assertLess(solve.call_args.kwargs["limits"].seconds, 1)
+                self.assertEqual(result["solution"], witness)
+                self.assertEqual(result["objective"], 2)
+                self.assertEqual(result["stop_reason"], final.stop_reason)
+                if native_reject or candidate is broken:
+                    self.assertEqual(diagnostic["status"], "candidate_rejected")
+
+    def test_checked_native_probe_survives_interrupted_improvement(self):
+        import scheduling_craft as sc
+
+        problem, witness = carry_fixture()
+        probe = SimpleNamespace(solution=witness, stop_reason="move_limit")
+        final = SimpleNamespace(solution=None, stop_reason="cancelled")
+        with patch.object(warm, "_independent_start") as external, \
+             patch.object(sc, "solve", side_effect=[probe, final]) as solve:
+            result = warm.solve_with_reference(problem, 1)
+        external.assert_not_called()
+        self.assertIsNone(solve.call_args.kwargs["initial"])
+        self.assertEqual(result["solution"], witness)
+        self.assertEqual(result["objective"], 2)
+        self.assertEqual(result["stop_reason"], "cancelled")
+
+
+if __name__ == "__main__":
+    unittest.main()

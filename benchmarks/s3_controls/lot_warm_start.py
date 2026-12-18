@@ -1,32 +1,177 @@
 """Run with python -m benchmarks.s3_controls.lot_warm_start problem.json."""
 import argparse
 import json
+import os
+import signal
 import subprocess
 import sys
+from math import isfinite
+from queue import Empty, Queue
+from tempfile import TemporaryFile
+from threading import Thread
 from time import monotonic
 
 from .lot_reference import check
 
 
-def _independent_start(problem, seconds):
-    command = [
-        sys.executable, "-m", __spec__.name, "--reference-worker", str(seconds * 0.85)
-    ]
-    # The subprocess cap covers model construction as well as optimization.
+_MAX_REPLY_BYTES = 4 * 1024 * 1024
+# SIGKILL teardown of a large HiGHS heap can take longer than tens of milliseconds.
+_REAP_SECONDS = 2.0
+_REFERENCE_STATUSES = {
+    "witness", "unresolved", "proved", "infeasible", "time",
+    "inconsistent_bound", "inconsistent_infeasibility", "reference_unavailable",
+}
+
+
+def _read_reply(pipe, messages):
     try:
-        run = subprocess.run(
-            command, input=json.dumps(problem), text=True, capture_output=True, timeout=seconds
-        )
-    except subprocess.TimeoutExpired:
-        return None, "time_limit"
-    run.check_returncode()
-    result = json.loads(run.stdout)
-    return result["solution"], result["status"]
+        with pipe:
+            messages.put(pipe.read(_MAX_REPLY_BYTES + 1))
+    except OSError:
+        messages.put(None)
+
+
+def _reject_constant(name):
+    raise ValueError(f"nonfinite JSON constant {name}")
+
+
+def _decode_reply(reply):
+    result = json.loads(reply, parse_constant=_reject_constant)
+    if not isinstance(result, dict) or not {"solution", "status"} <= result.keys():
+        raise ValueError("missing worker reply fields")
+    candidate, status = result["solution"], result["status"]
+    if type(status) is not str or status not in _REFERENCE_STATUSES:
+        raise ValueError("invalid worker status")
+    if candidate is not None and not isinstance(candidate, dict):
+        raise ValueError("invalid solution field")
+    if (status in {"witness", "proved"} and candidate is None
+            or status in {"infeasible", "reference_unavailable"} and candidate is not None):
+        raise ValueError("worker status and solution disagree")
+    return candidate, status
+
+
+def _independent_start(problem, deadline):
+    started = monotonic()
+    command = [sys.executable, "-m", __spec__.name, "--reference-worker"]
+    child = reader = candidate = None
+    diagnostic = dict(status="launch_error", returncode=None, signal=None, error=None,
+                      reference_check=None, native_check=None)
+    try:
+        payload = json.dumps(problem, allow_nan=False).encode()
+        with TemporaryFile() as worker_input:
+            worker_input.write(payload)
+            worker_input.seek(0)
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(command, 0)
+            child = subprocess.Popen(
+                command + [str(remaining * 0.85)],
+                stdin=worker_input, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                start_new_session=os.name == "posix",
+            )
+            messages = Queue(maxsize=1)
+            reader = Thread(target=_read_reply, args=(child.stdout, messages), daemon=True)
+            reader.start()
+            reply = messages.get(timeout=max(0, deadline - monotonic()))
+            if reply is None or len(reply) > _MAX_REPLY_BYTES:
+                diagnostic.update(status="protocol_error",
+                                  error="worker reply unavailable or oversized")
+            else:
+                returncode = child.wait(timeout=max(0, deadline - monotonic()))
+                if returncode:
+                    diagnostic.update(status="signal" if returncode < 0 else "exit_error",
+                                      error="worker terminated before returning a result")
+                else:
+                    try:
+                        candidate, status = _decode_reply(reply)
+                    except (ValueError, RecursionError):
+                        diagnostic.update(status="protocol_error",
+                                          error="invalid worker JSON or reply fields")
+                    else:
+                        diagnostic["status"] = status
+                        if status == "reference_unavailable":
+                            diagnostic["error"] = "highspy unavailable"
+            if monotonic() >= deadline and candidate is not None:
+                raise subprocess.TimeoutExpired(command, 0)
+    except (Empty, subprocess.TimeoutExpired):
+        candidate = None
+        diagnostic.update(status="time_limit", error="worker deadline expired")
+    except OSError:
+        diagnostic.update(status="launch_error" if child is None else "protocol_error",
+                          error="worker I/O failed")
+    finally:
+        if child is not None:
+            try:
+                if os.name == "posix":
+                    os.killpg(child.pid, signal.SIGKILL)
+                elif child.returncode is None:
+                    child.kill()
+            except ProcessLookupError:
+                pass
+            except OSError:
+                candidate = None
+                diagnostic.update(status="cleanup_error", error="worker group cleanup failed")
+            try:
+                returncode = child.wait(timeout=_REAP_SECONDS)
+            except subprocess.TimeoutExpired:
+                candidate = None
+                diagnostic.update(status="cleanup_error", error="worker could not be reaped")
+            else:
+                diagnostic["returncode"] = returncode
+                if returncode < 0:
+                    diagnostic["signal"] = -returncode
+            if reader is not None:
+                reader.join(timeout=_REAP_SECONDS)
+                if reader.is_alive():
+                    candidate = None
+                    diagnostic.update(status="cleanup_error", error="worker reply pipe stayed open")
+            else:
+                child.stdout.close()
+        diagnostic["elapsed_s"] = monotonic() - started
+    return candidate, diagnostic
+
+
+def _check_reference_candidate(sc, problem, problem_data, candidate, diagnostic):
+    try:
+        machines = candidate["machines"]
+        if type(machines) is not list or any(
+            type(machine) is not dict or type(machine["periods"]) is not list
+            or any(type(lots) is not list for lots in machine["periods"])
+            for machine in machines
+        ):
+            raise ValueError("invalid schedule containers")
+        cost = check(problem_data, candidate)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        diagnostic.update(status="candidate_rejected", error="independent checker rejected witness",
+                          reference_check=dict(feasible=False))
+        return None
+    diagnostic["reference_check"] = dict(feasible=True, objective=cost)
+
+    try:
+        audit = sc.check(problem, candidate)
+    except ValueError:
+        audit = None
+    if audit is None or not audit.feasible or not isfinite(audit.objective):
+        diagnostic.update(status="candidate_rejected", error="native checker rejected witness",
+                          native_check=dict(feasible=False))
+        return None
+    diagnostic["native_check"] = dict(feasible=True, objective=audit.objective)
+    return cost
+
+
+def _check_native(sc, problem, problem_data, solution):
+    cost = check(problem_data, solution)
+    audit = sc.check(problem, solution)
+    if not audit.feasible or not isfinite(audit.objective):
+        raise ValueError("native checker rejected native witness")
+    return cost
 
 
 def solve_with_reference(problem_data, seconds, *, seed=41, probe_moves=4096):
     import scheduling_craft as sc
 
+    if type(seconds) not in (int, float) or not isfinite(seconds) or seconds <= 0:
+        raise ValueError("seconds must be finite and positive")
     deadline = monotonic() + seconds
     problem = sc.project.LotSizing(**problem_data)
     probe = sc.solve(
@@ -34,27 +179,40 @@ def solve_with_reference(problem_data, seconds, *, seed=41, probe_moves=4096):
         limits=sc.Limits(seconds=min(seconds / 8, max(0, deadline - monotonic())),
                          seed=seed, max_moves=probe_moves),
     )
-    start, source = probe.solution, "native" if probe.solution is not None else None
+    start, objective, source = probe.solution, None, None
+    diagnostic = None
     reference_status = None
-    if start is None:
-        allowance = (deadline - monotonic()) / 2
-        if allowance > 0:
-            candidate, reference_status = _independent_start(problem_data, allowance)
-            if candidate is not None:
-                check(problem_data, candidate)
-                if not sc.check(problem, candidate).feasible:
-                    raise ValueError("native checker rejected independent witness")
-                start, source = candidate, "reference"
+    if start is not None:
+        objective = _check_native(sc, problem, problem_data, start)
+        source = "native"
+    else:
+        now = monotonic()
+        if now < deadline:
+            candidate, diagnostic = _independent_start(problem_data, now + (deadline - now) / 2)
+            reference_status = diagnostic["status"]
+            if candidate is not None and monotonic() < deadline:
+                cost = _check_reference_candidate(sc, problem, problem_data, candidate, diagnostic)
+                if cost is not None:
+                    start, objective, source = candidate, cost, "reference"
 
-    result = sc.solve(
-        problem,
-        initial=start,
-        limits=sc.Limits(seconds=max(0, deadline - monotonic()), seed=seed),
-    )
-    if result.solution is not None:
-        check(problem_data, result.solution)
-    return dict(source=source, reference_status=reference_status, objective=result.objective,
-                solution=result.solution, stop_reason=result.stop_reason)
+    # Reserve part of the remaining time for the native result and its check.
+    stop_reason = probe.stop_reason
+    remaining = deadline - monotonic()
+    if remaining > 0 and (diagnostic is None or diagnostic["status"] != "cleanup_error"):
+        result = sc.solve(
+            problem,
+            # A native probe is a fallback incumbent. Feeding it back as an
+            # initial schedule would change the seeded restart trajectory.
+            initial=start if source == "reference" else None,
+            limits=sc.Limits(seconds=remaining - min(0.030, remaining / 10), seed=seed),
+        )
+        stop_reason = result.stop_reason
+        if result.solution is not None:
+            cost = _check_native(sc, problem, problem_data, result.solution)
+            if objective is None or cost < objective:
+                start, objective = result.solution, cost
+    return dict(source=source, reference_status=reference_status, reference_diagnostic=diagnostic,
+                objective=objective, solution=start, stop_reason=stop_reason)
 
 
 def main():

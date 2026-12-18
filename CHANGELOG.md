@@ -7,6 +7,20 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 
 ## [Unreleased]
 
+- Charge each lot-sizing simplex pivot to the caller and its local budget
+  with `lot-sizing-search`. Work accounting version 2 changes the meaning of
+  a fixed move cap. Keep interrupted enumeration inconclusive and try
+  neighbouring setup paths after a missed construction. The fallback start
+  gets at least 2,048 moves while the caller has them.
+  Under a fixed move cap, lot-sizing results can be worse than with 0.2.0,
+  mainly around 10^5 moves (72 generated cases, seeds 41-44: 23 worse and 4
+  better), because pivots consume the enumeration and reoptimization shares.
+  Time-only limits (`max_moves=None`) are not affected. An enumeration gain
+  now replaces the working schedule only when there is none, so a warm start
+  or a fallback schedule stays the working path.
+- Keep checked results in the optional lot-sizing example if the separate
+  HiGHS worker fails. Bound its reply and expose `reference_diagnostic`.
+
 - Add a bounded setup and joint quantity repair when ordinary lot sizing
   construction has no witness. Preserve checked starts and the narrow
   stagnation rule. See the optional independent start example in
