@@ -138,6 +138,12 @@ def _independent_start(problem, deadline, *, cleanup_deadline=None):
             except OSError:
                 candidate = None
                 diagnostic.update(status="cleanup_error", error="worker group cleanup failed")
+                # Still stop the direct child, so that a deferred wait never
+                # leaves a live worker running after this call returns.
+                try:
+                    child.kill()
+                except OSError:
+                    pass
             pending = False
             try:
                 returncode = child.wait(timeout=max(0, reap_by - monotonic()))
