@@ -67,6 +67,12 @@ also retains its
 enumeration leaves the affected paths unresolved. An infeasible quantity
 model only rules out that particular setup path.
 
+If the fallback start still fails at trial 384 and at least 65,536 moves
+remain, instances with up to two machines, six items and twelve periods get
+one bounded setup-prefix beam (trace event 26 with phase 6), limited to one
+eighth of the remaining time and work. The beam proves nothing when it fails.
+Its only returned schedule is a full quantity solve that passed the checker.
+
 The constructor can revisit an early demand shortfall using an earlier
 period, a different machine or a setup carried over idle time. The cache
 of rejected paths is local to an attempt. Every accepted schedule passes

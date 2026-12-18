@@ -11,10 +11,10 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
   and shares a single two-second cleanup allowance between its process and
   reply thread, bounded by the caller's remaining time.
 
-- With `lot-sizing-search`, retry compact cold lot-sizing instances with a
-  bounded setup-prefix beam after the first 384 construction and search trials
-  if ordinary recovery still has no checked solution and at least 65,536 moves
-  remain. The beam handles up to two machines, six items and twelve periods.
+- With `lot-sizing-search`, retry compact cold lot-sizing instances once, at
+  trial 384, with a bounded setup-prefix beam if ordinary recovery still has
+  no checked solution and at least 65,536 moves remain. The beam handles up
+  to two machines, six items and twelve periods.
   It keeps up to sixteen feasible prefixes, considers at most three setup
   changes per machine and period, and sends at most 256 ranked prefixes per
   period to the continuous quantity solver. It uses at most one eighth of
