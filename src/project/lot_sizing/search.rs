@@ -36,9 +36,7 @@ impl StartFailure {
 const MAX_VARIABLES: usize = 96;
 const MAX_CONSTRAINTS: usize = 768;
 const PATH_NODES: usize = 4096;
-// The enumeration runs before the local search and must not starve it. Start it
-// only when it can use at most this fraction of the remaining moves, and stop it
-// after the same fraction of the remaining time.
+// Bound enumeration by the same fraction of remaining time and work.
 const PATH_SHARE: u64 = 16;
 
 pub(super) fn quantities(
@@ -46,7 +44,7 @@ pub(super) fn quantities(
     path: &Solution,
     budget: &mut Budget,
 ) -> Result<Solution, StartFailure> {
-    let result = solve_quantities(p, path, budget);
+    let result = solve_quantities(p, path, p.demands[0].len(), None, budget);
     budget.decision(
         23,
         result.as_ref().err().map_or(0, |reason| *reason as u64),
@@ -60,10 +58,12 @@ pub(super) fn quantities(
 fn solve_quantities(
     p: &Problem,
     path: &Solution,
+    horizon: usize,
+    prefix_demands: Option<&[Vec<f64>]>,
     budget: &mut Budget,
 ) -> Result<Solution, StartFailure> {
     let n = p.demands.len();
-    let horizon = p.demands[0].len();
+    let demands = prefix_demands.unwrap_or(&p.demands);
     let machine_periods = p.machines.len() * horizon;
     if 2 * n * horizon + n + machine_periods > MAX_CONSTRAINTS || machine_periods > MAX_VARIABLES {
         return Err(StartFailure::SizeGuard);
@@ -133,7 +133,8 @@ fn solve_quantities(
             capacity.push((coefficients, time_left.max(0.0)));
             visits.periods.push(period_visits);
         }
-        if !opened && p.minimum_lots[state] > 0.0 {
+        // A prefix's final run may meet its minimum in a later period.
+        if prefix_demands.is_none() && !opened && p.minimum_lots[state] > 0.0 {
             minimum.push((run, p.minimum_lots[state]));
         }
         route.machines.push(visits);
@@ -167,10 +168,16 @@ fn solve_quantities(
             if !production[item * horizon + t].is_empty() {
                 constraints.push((row, p.production_limits[item][t]));
             }
-            demand += p.demands[item][t];
+            demand += demands[item][t];
             constraints.push((prefix.clone(), -demand));
         }
-        constraints.push((prefix.into_iter().map(|a| -a).collect(), demand));
+        // Even a prefix can never produce more than the full horizon needs.
+        let total = if prefix_demands.is_some() {
+            p.demands[item].iter().sum()
+        } else {
+            demand
+        };
+        constraints.push((prefix.into_iter().map(|a| -a).collect(), total));
     }
     if constraints.len() > MAX_CONSTRAINTS {
         return Err(StartFailure::SizeGuard);
@@ -184,7 +191,9 @@ fn solve_quantities(
     {
         lot.quantity = quantity;
     }
-    check(p, &route).map_err(|_| StartFailure::Numerical)?;
+    if prefix_demands.is_none() {
+        check(p, &route).map_err(|_| StartFailure::Numerical)?;
+    }
     Ok(route)
 }
 
@@ -274,6 +283,9 @@ struct Enumeration<'a> {
 impl Enumeration<'_> {
     fn open(&mut self, k: usize, cost: f64) {
         if k == self.p.machines.len() {
+            if start::earliest_deficit(self.p, &self.path).is_some() {
+                return;
+            }
             self.budget.decision(26, 2, 0);
             match quantities(self.p, &self.path, self.budget) {
                 Ok(candidate) => match check(self.p, &candidate) {
@@ -360,3 +372,7 @@ impl Enumeration<'_> {
 #[path = "start.rs"]
 mod start;
 pub(super) use start::feasible_start;
+
+#[path = "beam.rs"]
+mod beam;
+pub(super) use beam::recover;

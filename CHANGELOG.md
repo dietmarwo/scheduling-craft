@@ -7,14 +7,34 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 
 ## [Unreleased]
 
+- The optional lot-sizing reference worker rejects overflowing JSON decimals
+  and shares a single two-second cleanup allowance between its process and
+  reply thread, bounded by the caller's remaining time.
+
+- With `lot-sizing-search`, retry compact cold lot-sizing instances once, at
+  trial 384, with a bounded setup-prefix beam if ordinary recovery still has
+  no checked solution and at least 65,536 moves remain. The beam handles up
+  to two machines, six items and twelve periods.
+  It keeps up to sixteen feasible prefixes, considers at most three setup
+  changes per machine and period, and sends at most 256 ranked prefixes per
+  period to the continuous quantity solver. It uses at most one eighth of
+  remaining work and time. Beam failure leaves the ordinary search running.
+- Skip infeasible setup paths when a production upper bound cannot cover a
+  demand prefix. Small-instance enumeration retains its dispatch threshold and
+  one-sixteenth limit on remaining time and work. These changes are active
+  when `lot-sizing-search` is enabled. The 2,048-move recovery floor,
+  per-pivot accounting and checked warm-start behavior remain in effect.
+
 - Charge each lot-sizing simplex pivot to the caller and its local budget
   with `lot-sizing-search`. Work accounting version 2 changes the meaning of
   a fixed move cap. Keep interrupted enumeration inconclusive and try
   neighbouring setup paths after a missed construction. The fallback start
   gets at least 2,048 moves while the caller has them.
-  Under a fixed move cap, lot-sizing results can be worse than with 0.2.0,
-  mainly around 10^5 moves (72 generated cases, seeds 41-44: 23 worse and 4
-  better), because pivots consume the enumeration and reoptimization shares.
+  Under a fixed move cap, single lot-sizing results can be worse than with
+  0.2.0, because pivots consume the enumeration and reoptimization shares.
+  With the setup-prefix recovery above, on 72 generated cases, seeds 41-44,
+  at 100,000 moves: 9 better, 4 worse, 100 schedules found where 0.2.0 found
+  none, none lost; at 1,000,000 moves 3 cases are still worse.
   Time-only limits (`max_moves=None`) are not affected. An enumeration gain
   now replaces the working schedule only when there is none, so a warm start
   or a fallback schedule stays the working path.

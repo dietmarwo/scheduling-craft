@@ -59,13 +59,19 @@ before each simplex pivot, as well as outer moves. A historical move cap can
 therefore stop at a different restart. A fallback attempt receives one eighth
 of the remaining time and one eighth of the remaining work, but at least 2,048
 work units while the caller has them, so a small cap still allows one guarded
-quantity solve. Under a fixed move cap of about 10^5, results can be worse than
-with 0.2.0, because pivots now consume the enumeration and reoptimization
-shares. Time-only limits (`max_moves=None`) are not affected. A single solve
+quantity solve. Under a fixed move cap, single results can be worse than with
+0.2.0, because pivots now consume the enumeration and reoptimization shares: on
+72 generated cases at 100,000 moves, 4 of 184 runs where both found a schedule. Time-only limits (`max_moves=None`) are not affected. A single solve
 also retains its
 2,048-pivot guard. A timeout, size guard, numeric failure or incomplete
 enumeration leaves the affected paths unresolved. An infeasible quantity
 model only rules out that particular setup path.
+
+If the fallback start still fails at trial 384 and at least 65,536 moves
+remain, instances with up to two machines, six items and twelve periods get
+one bounded setup-prefix beam (trace event 26 with phase 6), limited to one
+eighth of the remaining time and work. The beam proves nothing when it fails.
+Its only returned schedule is a full quantity solve that passed the checker.
 
 The constructor can revisit an early demand shortfall using an earlier
 period, a different machine or a setup carried over idle time. The cache
