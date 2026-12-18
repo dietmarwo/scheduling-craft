@@ -156,6 +156,23 @@ impl Budget {
         self.restore(saved);
         result
     }
+    /// Like `within_share`, but grant at least `floor` moves, never more than
+    /// the caller has left. The time share is unchanged.
+    #[cfg(feature = "lot-sizing-search")]
+    pub(crate) fn within_share_floor<T>(
+        &mut self,
+        share: u64,
+        floor: u64,
+        work: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let saved = self.narrow(share);
+        self.limit = self
+            .limit
+            .max(self.moves.saturating_add(floor).min(saved.1));
+        let result = work(self);
+        self.restore(saved);
+        result
+    }
     pub fn tick(&mut self) -> bool {
         if self.stopped() {
             return false;

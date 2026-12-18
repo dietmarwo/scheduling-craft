@@ -4,6 +4,7 @@ use crate::project::lot_sizing::{mixed, random_unit};
 const START_ATTEMPTS: u64 = 12;
 const MAX_TARGETS: usize = 4096;
 const REPAIR_PATHS: usize = 24;
+const START_WORK_FLOOR: u64 = 2048;
 
 #[derive(Clone, Copy)]
 struct Deficit {
@@ -408,7 +409,9 @@ pub(in crate::project::lot_sizing) fn feasible_start(
     {
         return Err(StartFailure::SizeGuard);
     }
-    budget.within_share(8, |budget| attempt_start(p, key, budget))
+    // Pivots are charged since accounting version 2. Keep room for one guarded
+    // quantity solve at small caps, where an eighth would starve the fallback.
+    budget.within_share_floor(8, START_WORK_FLOOR, |budget| attempt_start(p, key, budget))
 }
 
 fn attempt_start(p: &Problem, key: u64, budget: &mut Budget) -> Result<Solution, StartFailure> {

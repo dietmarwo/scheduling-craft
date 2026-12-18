@@ -56,8 +56,13 @@ improvement. This optional example requires a separate HiGHS process.
 
 With `lot-sizing-search`, the version 2 move counter includes a charge
 before each simplex pivot, as well as outer moves. A historical move cap can
-therefore stop at a different restart. A fallback attempt receives at most
-one eighth of the remaining work and time. A single solve also retains its
+therefore stop at a different restart. A fallback attempt receives one eighth
+of the remaining time and one eighth of the remaining work, but at least 2,048
+work units while the caller has them, so a small cap still allows one guarded
+quantity solve. Under a fixed move cap of about 10^5, results can be worse than
+with 0.2.0, because pivots now consume the enumeration and reoptimization
+shares. Time-only limits (`max_moves=None`) are not affected. A single solve
+also retains its
 2,048-pivot guard. A timeout, size guard, numeric failure or incomplete
 enumeration leaves the affected paths unresolved. An infeasible quantity
 model only rules out that particular setup path.
