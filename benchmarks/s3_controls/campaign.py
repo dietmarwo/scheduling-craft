@@ -3,7 +3,7 @@
 import argparse
 from collections import Counter
 from dataclasses import asdict, dataclass
-from hashlib import file_digest as hash_file, sha256
+from hashlib import sha256
 from importlib import import_module
 from importlib.metadata import distribution, version
 import json
@@ -11,11 +11,15 @@ from math import isclose, isfinite
 import os
 from pathlib import Path
 from random import Random
-from resource import RUSAGE_SELF, getrusage
 from statistics import mean, median
 import sys
 from time import perf_counter
 from typing import Callable
+
+try:  # POSIX only; Windows imports this module via test_wheel_searches.
+    from resource import RUSAGE_SELF, getrusage
+except ImportError:
+    getrusage = None
 
 import scheduling_craft as sc
 
@@ -53,12 +57,20 @@ PACKAGES = {
 }
 
 
+def hash_file(data):
+    # hashlib.file_digest needs Python 3.11; the package supports 3.10.
+    digest = sha256()
+    for chunk in iter(lambda: data.read(1 << 20), b""):
+        digest.update(chunk)
+    return digest
+
+
 def file_digest(files):
     digest = sha256()
     for name, path in sorted(files):
         digest.update(name.encode() + b"\0")
         with path.open("rb") as data:
-            digest.update(hash_file(data, "sha256").digest())
+            digest.update(hash_file(data).digest())
     return digest.hexdigest()
 
 
@@ -72,7 +84,7 @@ def package_digest(name):
 
 def runtime_identity():
     with Path(sys.executable).open("rb") as executable:
-        digest = hash_file(executable, "sha256").hexdigest()
+        digest = hash_file(executable).hexdigest()
     return dict(executable_sha256=digest, version=sys.version,
                 implementation=sys.implementation.name, platform=sys.platform)
 
@@ -156,7 +168,7 @@ def run_arm(control, problem, arm, seconds, max_moves):
         row = control.formulate(problem, start, seconds)
     row["elapsed_s"] = perf_counter() - start
     # This process-wide high-water mark includes every previous arm.
-    row["process_peak_rss_kib"] = getrusage(RUSAGE_SELF).ru_maxrss
+    row["process_peak_rss_kib"] = getrusage(RUSAGE_SELF).ru_maxrss if getrusage else None
     row.update(native_check=None, independent_check=None)
     if row["solution"] is not None:
         row["native_check"] = False
