@@ -3,6 +3,7 @@ use crate::project::lot_sizing::{mixed, random_unit};
 
 const START_ATTEMPTS: u64 = 12;
 const MAX_TARGETS: usize = 4096;
+const REPAIR_PATHS: usize = 24;
 
 #[derive(Clone, Copy)]
 struct Deficit {
@@ -18,7 +19,12 @@ struct Repair {
 
 // Cover each deadline from its most recent slots backwards. This pass creates
 // targets only. Shared limits are tracked here, then enforced by the joint LP.
-fn targets(p: &Problem, key: u64, repair: Option<Repair>) -> Vec<Vec<Vec<f64>>> {
+fn targets(
+    p: &Problem,
+    key: u64,
+    repair: Option<Repair>,
+    budget: &Budget,
+) -> Result<Vec<Vec<Vec<f64>>>, StartFailure> {
     let n = p.demands.len();
     let horizon = p.demands[0].len();
     let compatible: Vec<Vec<f64>> = (0..n)
@@ -54,6 +60,9 @@ fn targets(p: &Problem, key: u64, repair: Option<Repair>) -> Vec<Vec<Vec<f64>>> 
         .collect();
     let mut items: Vec<_> = (0..n).collect();
     for (deadline, _) in p.demands[0].iter().enumerate() {
+        if let Some(reason) = StartFailure::limit(budget) {
+            return Err(reason);
+        }
         items.sort_by(|&a, &b| {
             let rank = |item: usize| {
                 let deficit: f64 = p.demands[item][..=deadline].iter().sum();
@@ -108,7 +117,7 @@ fn targets(p: &Problem, key: u64, repair: Option<Repair>) -> Vec<Vec<Vec<f64>>> 
             }
         }
     }
-    slots
+    Ok(slots)
 }
 
 fn path(
@@ -122,8 +131,8 @@ fn path(
     let mut machines = Vec::with_capacity(p.machines.len());
     let mut proposed = vec![vec![0.0; horizon]; n];
     for (machine, targets) in p.machines.iter().zip(targets) {
-        if budget.interrupted() {
-            return Err(StartFailure::Interrupted);
+        if let Some(reason) = StartFailure::limit(budget) {
+            return Err(reason);
         }
         let opening = (0..n)
             .filter(|&item| machine.periods[0].setup_limits[item] > 0)
@@ -243,6 +252,151 @@ fn path(
     Ok((Solution { machines }, tightest))
 }
 
+// An upper bound per item and period given the full ordered machine path.
+// Reserve minima for other items only when their run starts and ends in
+// this period. Runs spanning boundaries can use capacity in either period.
+fn earliest_deficit(p: &Problem, route: &Solution) -> Option<Deficit> {
+    let horizon = p.demands[0].len();
+    let mut upper = vec![vec![0.0; p.demands.len()]; horizon];
+    for (machine, schedule) in p.machines.iter().zip(&route.machines) {
+        let mut state = schedule.initial_item;
+        for (t, (period, lots)) in machine.periods.iter().zip(&schedule.periods).enumerate() {
+            let opening = state;
+            let mut time = period.capacity;
+            let mut forced = vec![0.0; p.demands.len()];
+            let mut began_here = false;
+            for lot in lots {
+                if state != lot.item {
+                    if began_here {
+                        forced[state] +=
+                            (p.minimum_lots[state] - EPS).max(0.0) * period.processing_times[state];
+                    }
+                    time -= machine.setup_times[state][lot.item];
+                    state = lot.item;
+                    began_here = true;
+                }
+            }
+            let total_forced: f64 = forced.iter().sum();
+            for item in std::iter::once(opening).chain(lots.iter().map(|lot| lot.item)) {
+                let limit = p.production_limits[item][t] + EPS;
+                let relaxed_time = time - (total_forced - forced[item]);
+                let rate = period.processing_times[item];
+                upper[t][item] += if rate == 0.0 {
+                    limit
+                } else {
+                    ((relaxed_time.max(0.0) + EPS) / rate).min(limit)
+                };
+            }
+        }
+    }
+    let mut balance = vec![0.0; p.demands.len()];
+    for (t, row) in upper.into_iter().enumerate() {
+        for (item, available) in row.into_iter().enumerate() {
+            balance[item] += available.min(p.production_limits[item][t] + EPS) - p.demands[item][t];
+            if balance[item] < -EPS {
+                return Some(Deficit { item, deadline: t });
+            }
+        }
+    }
+    None
+}
+
+type PathKey = Vec<Vec<Vec<usize>>>;
+
+fn path_key(route: &Solution) -> PathKey {
+    route
+        .machines
+        .iter()
+        .map(|schedule| {
+            let mut state = schedule.initial_item;
+            let mut machine = vec![vec![state]];
+            machine.extend(schedule.periods.iter().map(|lots| {
+                lots.iter()
+                    .filter_map(|lot| {
+                        (std::mem::replace(&mut state, lot.item) != lot.item).then_some(lot.item)
+                    })
+                    .collect()
+            }));
+            machine
+        })
+        .collect()
+}
+
+fn checked_path(
+    p: &Problem,
+    route: &Solution,
+    passed: &mut Vec<PathKey>,
+    budget: &mut Budget,
+) -> Result<Solution, StartFailure> {
+    let key = path_key(route);
+    let duplicate = passed.contains(&key);
+    budget.decision(27, u64::from(duplicate), 0);
+    if duplicate {
+        return Err(StartFailure::QuantityInfeasible);
+    }
+    let result = if earliest_deficit(p, route).is_some() {
+        Err(StartFailure::QuantityInfeasible)
+    } else {
+        quantities(p, route, budget)
+    };
+    if matches!(
+        result,
+        Err(StartFailure::QuantityInfeasible | StartFailure::SetupPathsExhausted)
+    ) {
+        passed.push(key);
+    }
+    result
+}
+
+fn repair_neighbours(
+    p: &Problem,
+    base: &Solution,
+    deficit: Deficit,
+    passed: &mut Vec<PathKey>,
+    budget: &mut Budget,
+) -> Result<Solution, StartFailure> {
+    let mut remaining = REPAIR_PATHS;
+    let mut route = base.clone();
+    let item = deficit.item;
+    // Appending at an earlier slot can carry the setup through idle periods.
+    // The quantity solver reconstructs the opening state downstream.
+    for t in (deficit.deadline.saturating_sub(1)..=deficit.deadline).rev() {
+        for (k, machine) in p.machines.iter().enumerate() {
+            if machine.periods[t].setup_limits[item] == 0 {
+                continue;
+            }
+            for position in (0..=base.machines[k].periods[t].len()).rev() {
+                if remaining == 0 {
+                    return Err(StartFailure::QuantityInfeasible);
+                }
+                if !budget.tick() {
+                    return Err(StartFailure::limit(budget).unwrap_or(StartFailure::Interrupted));
+                }
+                remaining -= 1;
+                route.machines[k].periods[t].insert(
+                    position,
+                    Lot {
+                        item,
+                        quantity: 0.0,
+                    },
+                );
+                match checked_path(p, &route, passed, budget) {
+                    Ok(solution) => return Ok(solution),
+                    Err(
+                        StartFailure::QuantityInfeasible
+                        | StartFailure::SetupPathsExhausted
+                        | StartFailure::Numerical
+                        | StartFailure::SizeGuard,
+                    ) => {}
+                    Err(reason) => return Err(reason),
+                }
+                route.machines[k].periods[t].remove(position);
+            }
+        }
+    }
+    Err(StartFailure::QuantityInfeasible)
+}
+
 pub(in crate::project::lot_sizing) fn feasible_start(
     p: &Problem,
     key: u64,
@@ -254,28 +408,38 @@ pub(in crate::project::lot_sizing) fn feasible_start(
     {
         return Err(StartFailure::SizeGuard);
     }
+    budget.within_share(8, |budget| attempt_start(p, key, budget))
+}
+
+fn attempt_start(p: &Problem, key: u64, budget: &mut Budget) -> Result<Solution, StartFailure> {
     let mut failure = StartFailure::SetupPathsExhausted;
     let mut repair = None;
     let mut base_key = key;
-    let time_limit = budget.elapsed() + budget.remaining() / 8.0;
+    let mut proven = Vec::new();
+    let mut neighbour = None;
     for attempt in 0..START_ATTEMPTS {
-        if budget.elapsed() >= time_limit || !budget.tick() {
-            return Err(StartFailure::Interrupted);
+        if !budget.tick() {
+            return Err(StartFailure::limit(budget).unwrap_or(StartFailure::Interrupted));
         }
         let attempt_key = mixed(key.wrapping_add(attempt));
-        let proposed = targets(p, base_key, repair);
+        let proposed = targets(p, base_key, repair, budget)?;
         match path(p, proposed, repair, budget) {
-            Ok((route, deficit)) => match quantities(p, &route, budget) {
+            Ok((route, estimate)) => match checked_path(p, &route, &mut proven, budget) {
                 Ok(solution) => return Ok(solution),
                 Err(StartFailure::QuantityInfeasible | StartFailure::SetupPathsExhausted) => {
                     failure = StartFailure::QuantityInfeasible;
+                    let deficit = earliest_deficit(p, &route).unwrap_or(estimate);
                     if repair.is_none() {
+                        neighbour.get_or_insert((route, deficit));
                         repair = Some(Repair {
                             deficit,
                             key: attempt_key,
                         });
                         continue;
                     }
+                }
+                Err(reason @ (StartFailure::Numerical | StartFailure::SizeGuard)) => {
+                    failure = reason
                 }
                 Err(reason) => return Err(reason),
             },
@@ -285,5 +449,59 @@ pub(in crate::project::lot_sizing) fn feasible_start(
         base_key = attempt_key;
         repair = None;
     }
+    if let Some((route, deficit)) = neighbour {
+        match repair_neighbours(p, &route, deficit, &mut proven, budget) {
+            Ok(solution) => return Ok(solution),
+            Err(StartFailure::QuantityInfeasible) => {}
+            Err(reason) => return Err(reason),
+        }
+    }
     Err(failure)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::lot_sizing::{check, Machine, Period};
+
+    #[test]
+    fn neighbour_repair_can_carry_a_setup_to_a_blocked_deadline() {
+        let p = Problem {
+            demands: vec![vec![0.0, 0.0], vec![0.0, 1.0]],
+            holding_costs: vec![1.0, 1.0],
+            minimum_lots: vec![0.0, 1.0],
+            production_limits: vec![vec![1.0; 2]; 2],
+            machines: vec![Machine {
+                periods: vec![
+                    Period {
+                        capacity: 1.0,
+                        processing_times: vec![1.0; 2],
+                        setup_limits: vec![1; 2],
+                    },
+                    Period {
+                        capacity: 1.0,
+                        processing_times: vec![1.0; 2],
+                        setup_limits: vec![1; 2],
+                    },
+                ],
+                setup_times: vec![vec![0.0, 1.0], vec![1.0, 0.0]],
+                setup_costs: vec![vec![0.0, 2.0], vec![2.0, 0.0]],
+            }],
+        };
+        let route = Solution {
+            machines: vec![MachineSchedule {
+                initial_item: 0,
+                periods: vec![vec![], vec![]],
+            }],
+        };
+        let deficit = earliest_deficit(&p, &route).unwrap();
+        assert_eq!((deficit.item, deficit.deadline), (1, 1));
+        let mut budget = Budget::new(60.0, 512, 0);
+        let repaired =
+            repair_neighbours(&p, &route, deficit, &mut Vec::new(), &mut budget).unwrap();
+        assert_eq!(check(&p, &repaired).unwrap(), 2.0);
+        assert!(repaired.machines[0].periods[0]
+            .iter()
+            .any(|lot| lot.item == 1));
+    }
 }

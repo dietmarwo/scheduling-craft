@@ -51,3 +51,40 @@ global bound, and a failed attempt leaves feasibility open. When time
 remains after a miss, the worker tries the complete visit-slot model.
 The checker computes the original setup and holding cost before native
 improvement. This optional example requires a separate HiGHS process.
+
+## Interpreting work and failed starts
+
+With `lot-sizing-search`, the version 2 move counter includes a charge
+before each simplex pivot, as well as outer moves. A historical move cap can
+therefore stop at a different restart. A fallback attempt receives at most
+one eighth of the remaining work and time. A single solve also retains its
+2,048-pivot guard. A timeout, size guard, numeric failure or incomplete
+enumeration leaves the affected paths unresolved. An infeasible quantity
+model only rules out that particular setup path.
+
+The constructor can revisit an early demand shortfall using an earlier
+period, a different machine or a setup carried over idle time. The cache
+of rejected paths is local to an attempt. Every accepted schedule passes
+the original checker. A supplied start is an incumbent. It does not
+restore a previous random search state.
+
+Trace entries are `[work, event, a, b]`. The preview contains the first
+32 entries. The hash and count cover the complete sequence.
+
+| Event | Values |
+|---|---|
+| 20 | Accounting version and reserved zero |
+| 21–22 | Existing failure code followed by detailed reason and trial or phase |
+| 23 | Quantity outcome, with 6 for work, 7 for time and 8 for cancellation |
+| 24–25 | Tableau rows and columns, then phase I and II pivot counts |
+| 26–28 | Search phase, repair duplicate flag and checked gain |
+| 29–31 | Missing constructions and rejections, final trial and stop, cost bits and work since last gain |
+
+In the example, the short native probe remains a checked fallback while
+the main native search starts from the original seed. Only a separately
+checked reference witness becomes an explicit warm start. The
+`reference_diagnostic` field is null if the worker was skipped. Otherwise
+it includes elapsed time, worker status, exit information and available
+checker decisions. A failed optional step leaves the remaining time for
+native recovery when cleanup succeeds. The worker and native search
+never run concurrently.

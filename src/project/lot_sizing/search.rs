@@ -10,6 +10,27 @@ pub(super) enum StartFailure {
     SizeGuard,
     Numerical,
     Interrupted,
+    WorkLimit,
+    TimeLimit,
+    Cancelled,
+}
+
+impl StartFailure {
+    fn limit(budget: &Budget) -> Option<Self> {
+        match budget.stop_reason() {
+            "work_limit" => Some(Self::WorkLimit),
+            "time_limit" => Some(Self::TimeLimit),
+            "cancelled" => Some(Self::Cancelled),
+            _ => None,
+        }
+    }
+
+    pub(super) fn event_code(self) -> u64 {
+        match self {
+            Self::WorkLimit | Self::TimeLimit | Self::Cancelled => Self::Interrupted as u64,
+            other => other as u64,
+        }
+    }
 }
 
 const MAX_VARIABLES: usize = 96;
@@ -20,12 +41,26 @@ const PATH_NODES: usize = 4096;
 // after the same fraction of the remaining time.
 const PATH_SHARE: u64 = 16;
 
-/// Add one production variable for each contiguous item visit in each period.
-/// A visit that spans periods has separate variables and shares one minimum.
 pub(super) fn quantities(
     p: &Problem,
     path: &Solution,
-    budget: &Budget,
+    budget: &mut Budget,
+) -> Result<Solution, StartFailure> {
+    let result = solve_quantities(p, path, budget);
+    budget.decision(
+        23,
+        result.as_ref().err().map_or(0, |reason| *reason as u64),
+        0,
+    );
+    result
+}
+
+/// Add one production variable for each contiguous item visit in each period.
+/// A visit that spans periods has separate variables and shares one minimum.
+fn solve_quantities(
+    p: &Problem,
+    path: &Solution,
+    budget: &mut Budget,
 ) -> Result<Solution, StartFailure> {
     let n = p.demands.len();
     let horizon = p.demands[0].len();
@@ -34,8 +69,8 @@ pub(super) fn quantities(
         return Err(StartFailure::SizeGuard);
     }
 
-    if budget.interrupted() {
-        return Err(StartFailure::Interrupted);
+    if let Some(reason) = StartFailure::limit(budget) {
+        return Err(reason);
     }
 
     let mut capacity = Vec::with_capacity(machine_periods);
@@ -186,14 +221,23 @@ pub(super) fn paths(
     if max_visits > 48 {
         return PathSearch::Incomplete;
     }
-    let deadline = budget.elapsed() + budget.remaining() / PATH_SHARE as f64;
+    budget.within_share(PATH_SHARE, |budget| enumerate(p, best, cost, budget))
+}
+
+fn enumerate(
+    p: &Problem,
+    best: &mut Option<Solution>,
+    cost: &mut f64,
+    budget: &mut Budget,
+) -> PathSearch {
+    let horizon = p.demands[0].len();
     let mut search = Enumeration {
         p,
         horizon,
         best,
         cost,
         budget,
-        deadline,
+        unresolved: false,
         nodes: 0,
         path: Solution {
             machines: vec![
@@ -206,7 +250,10 @@ pub(super) fn paths(
         },
     };
     search.open(0, 0.0);
-    if search.nodes < PATH_NODES && !search.budget.stopped() && search.budget.elapsed() < deadline {
+    if let Some(reason) = StartFailure::limit(search.budget) {
+        search.budget.decision(22, reason as u64, 2);
+    }
+    if search.nodes < PATH_NODES && !search.budget.stopped() && !search.unresolved {
         PathSearch::Exhausted
     } else {
         PathSearch::Incomplete
@@ -219,7 +266,7 @@ struct Enumeration<'a> {
     best: &'a mut Option<Solution>,
     cost: &'a mut f64,
     budget: &'a mut Budget,
-    deadline: f64,
+    unresolved: bool,
     nodes: usize,
     path: Solution,
 }
@@ -227,14 +274,19 @@ struct Enumeration<'a> {
 impl Enumeration<'_> {
     fn open(&mut self, k: usize, cost: f64) {
         if k == self.p.machines.len() {
-            if let Ok(candidate) = quantities(self.p, &self.path, self.budget) {
-                if let Ok(candidate_cost) = check(self.p, &candidate) {
-                    if candidate_cost + EPS < *self.cost {
+            self.budget.decision(26, 2, 0);
+            match quantities(self.p, &self.path, self.budget) {
+                Ok(candidate) => match check(self.p, &candidate) {
+                    Ok(candidate_cost) if candidate_cost + EPS < *self.cost => {
                         *self.cost = candidate_cost;
                         *self.best = Some(candidate);
                         self.budget.record(candidate_cost);
                     }
-                }
+                    Ok(_) => {}
+                    Err(_) => self.unresolved = true,
+                },
+                Err(StartFailure::QuantityInfeasible | StartFailure::SetupPathsExhausted) => {}
+                Err(_) => self.unresolved = true,
             }
             return;
         }
@@ -248,10 +300,7 @@ impl Enumeration<'_> {
     }
 
     fn finished(&self) -> bool {
-        self.nodes == PATH_NODES
-            || self.budget.stopped()
-            || *self.cost <= EPS
-            || self.budget.elapsed() >= self.deadline
+        self.nodes == PATH_NODES || self.budget.stopped() || *self.cost <= EPS
     }
 
     fn period(&mut self, k: usize, t: usize, state: usize, cost: f64) {

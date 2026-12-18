@@ -7,6 +7,13 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 
 ## [Unreleased]
 
+- Charge each lot-sizing simplex pivot to the caller and its local budget
+  with `lot-sizing-search`. Work accounting version 2 changes the meaning of
+  a fixed move cap. Keep interrupted enumeration inconclusive and try
+  neighbouring setup paths after a missed construction.
+- Keep checked results in the optional lot-sizing example if the separate
+  HiGHS worker fails. Bound its reply and expose `reference_diagnostic`.
+
 - Add a bounded setup and joint quantity repair when ordinary lot sizing
   construction has no witness. Preserve checked starts and the narrow
   stagnation rule. See the optional independent start example in

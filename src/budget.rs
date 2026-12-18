@@ -125,21 +125,31 @@ impl Budget {
     }
     /// Limit optional work to `1/share` of the remaining time and moves.
     /// Pass the result to `restore` to reinstate the caller's limits.
-    #[cfg(any(feature = "quay-calls-search", feature = "cyclic-berth-search"))]
+    #[cfg(any(
+        feature = "quay-calls-search",
+        feature = "cyclic-berth-search",
+        feature = "lot-sizing-search"
+    ))]
     pub(crate) fn narrow(&mut self, share: u64) -> (f64, u64) {
         let saved = (self.seconds, self.limit);
-        self.seconds = self.elapsed() + self.remaining() / share.max(1) as f64;
+        let elapsed = self.elapsed();
+        self.seconds = elapsed + (self.seconds - elapsed).max(0.0) / share.max(1) as f64;
+        self.seconds = self.seconds.min(saved.0);
         self.limit = self.moves + self.limit.saturating_sub(self.moves) / share.max(1);
         saved
     }
-    #[cfg(any(feature = "quay-calls-search", feature = "cyclic-berth-search"))]
+    #[cfg(any(
+        feature = "quay-calls-search",
+        feature = "cyclic-berth-search",
+        feature = "lot-sizing-search"
+    ))]
     pub(crate) fn restore(&mut self, (seconds, limit): (f64, u64)) {
         self.seconds = seconds;
         self.limit = limit;
     }
     /// Run optional work with at most `1/share` of the remaining time and
     /// moves. Its moves stay charged; the caller's limits are restored.
-    #[cfg(feature = "quay-calls-search")]
+    #[cfg(any(feature = "quay-calls-search", feature = "lot-sizing-search"))]
     pub(crate) fn within_share<T>(&mut self, share: u64, work: impl FnOnce(&mut Self) -> T) -> T {
         let saved = self.narrow(share);
         let result = work(self);

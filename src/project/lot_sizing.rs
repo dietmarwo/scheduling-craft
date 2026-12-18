@@ -769,14 +769,33 @@ pub fn solve(
     let mut last_change = 0;
     #[cfg(feature = "lot-sizing-search")]
     let mut paths_exhausted = false;
+    #[cfg(feature = "lot-sizing-search")]
+    {
+        // Accounting version 2 charges one move per simplex pivot.
+        budget.decision(20, 2, 0);
+        if best.is_some() {
+            budget.record(best_cost);
+            budget.decision(28, 0, 0);
+        }
+    }
+    #[cfg(feature = "lot-sizing-search")]
+    let mut stagnated = false;
+    #[cfg(feature = "lot-sizing-search")]
+    let (mut missing_constructions, mut rejected) = (0, 0);
     loop {
         #[cfg(feature = "lot-sizing-search")]
-        if trial == 1 && best.is_none() && (p.machines.len() > 1 || p.demands.len() > 2) {
-            match search::feasible_start(p, budget.seed(), budget) {
+        if (trial == 1 || trial.is_multiple_of(384) && trial > 0)
+            && best.is_none()
+            && (p.machines.len() > 1 || p.demands.len() > 2)
+        {
+            budget.decision(26, 1, trial);
+            let start_key = budget.seed().wrapping_add(trial.saturating_sub(1));
+            match search::feasible_start(p, start_key, budget) {
                 Ok(candidate) => {
                     let cost = evaluate(&candidate)?;
                     budget.record(cost);
                     last_change = budget.moves();
+                    budget.decision(28, 1, trial);
                     best_cost = cost;
                     working_cost = cost;
                     working = Some(candidate.clone());
@@ -785,7 +804,10 @@ pub fn solve(
                         break;
                     }
                 }
-                Err(reason) => budget.decision(21, reason as u64, 0),
+                Err(reason) => {
+                    budget.decision(21, reason.event_code(), 0);
+                    budget.decision(22, reason as u64, trial);
+                }
             }
         }
         #[cfg(feature = "lot-sizing-search")]
@@ -797,11 +819,14 @@ pub fn solve(
             if best_cost <= EPS {
                 break;
             }
-            // Leave the default trajectory untouched unless the enumeration improved it.
+            // Preserve a usable working schedule when optional search yields an incumbent.
             if best_cost < before {
                 last_change = budget.moves();
-                working.clone_from(&best);
-                working_cost = best_cost;
+                budget.decision(28, 2, trial);
+                if working.is_none() {
+                    working.clone_from(&best);
+                    working_cost = best_cost;
+                }
             }
         }
         // Allow a full restart cycle to finish before checking the heuristic.
@@ -812,6 +837,7 @@ pub fn solve(
             && trial.is_multiple_of(384)
             && budget.moves() - last_change >= STAGNATION_MOVES
         {
+            stagnated = true;
             break;
         }
         if !budget.tick() {
@@ -835,6 +861,10 @@ pub fn solve(
             undo.remember(current, &edit);
             edit.apply(current);
             let Ok(cost) = evaluate(current) else {
+                #[cfg(feature = "lot-sizing-search")]
+                {
+                    rejected += 1;
+                }
                 undo.restore(current, &edit);
                 continue;
             };
@@ -843,6 +873,7 @@ pub fn solve(
                 #[cfg(feature = "lot-sizing-search")]
                 {
                     last_change = budget.moves();
+                    budget.decision(28, 4, trial - 1);
                 }
                 best = Some(current.clone());
                 best_cost = cost;
@@ -858,6 +889,10 @@ pub fn solve(
             continue;
         }
 
+        #[cfg(feature = "lot-sizing-search")]
+        if trial.is_multiple_of(64) || use_best {
+            budget.decision(26, if trial == 0 { 0 } else { 3 }, trial);
+        }
         let candidate = if use_best {
             best.clone()
         } else if restart {
@@ -877,22 +912,37 @@ pub fn solve(
         };
         trial += 1;
         let Some(candidate) = candidate else {
+            #[cfg(feature = "lot-sizing-search")]
+            if restart {
+                missing_constructions += 1;
+            }
             continue;
         };
         #[cfg(feature = "lot-sizing-search")]
-        let candidate = if reoptimize && trial % 64 == 2 {
-            search::quantities(p, &candidate, budget)
+        let (candidate, optimized) = if reoptimize && trial % 64 == 2 {
+            budget.decision(26, 5, trial - 1);
+            // Preserve the ordinary restart trajectory, including local LP
+            // improvements to a working path even before it beats the incumbent.
+            let replacement = budget
+                .within_share(8, |budget| search::quantities(p, &candidate, budget))
                 .ok()
-                .filter(|optimized| {
-                    check(p, optimized).is_ok_and(|cost| {
-                        check(p, &candidate).map_or(true, |original| cost + EPS < original)
+                .filter(|opt| {
+                    evaluate(opt).is_ok_and(|cost| {
+                        evaluate(&candidate).map_or(true, |original| cost + EPS < original)
                     })
-                })
-                .unwrap_or(candidate)
+                });
+            match replacement {
+                Some(opt) => (opt, true),
+                None => (candidate, false),
+            }
         } else {
-            candidate
+            (candidate, false)
         };
         let Ok(cost) = evaluate(&candidate) else {
+            #[cfg(feature = "lot-sizing-search")]
+            {
+                rejected += 1;
+            }
             continue;
         };
         if cost + EPS < best_cost {
@@ -900,6 +950,17 @@ pub fn solve(
             #[cfg(feature = "lot-sizing-search")]
             {
                 last_change = budget.moves();
+                budget.decision(
+                    28,
+                    if optimized {
+                        5
+                    } else if trial == 1 {
+                        0
+                    } else {
+                        3
+                    },
+                    trial - 1,
+                );
             }
             best = Some(candidate.clone());
             best_cost = cost;
@@ -911,6 +972,19 @@ pub fn solve(
             working = Some(candidate);
             working_cost = cost;
         }
+    }
+    #[cfg(feature = "lot-sizing-search")]
+    {
+        let reason = match budget.stop_reason() {
+            "work_limit" => 1,
+            "time_limit" => 2,
+            "cancelled" => 3,
+            _ if stagnated => 4,
+            _ => 0,
+        };
+        budget.decision(29, missing_constructions, rejected);
+        budget.decision(30, trial, reason);
+        budget.decision(31, best_cost.to_bits(), budget.moves() - last_change);
     }
     Ok(best)
 }
@@ -1214,13 +1288,13 @@ mod tests {
                 ],
             }],
         };
-        let budget = Budget::new(1.0, 100, 7);
-        let solution = search::quantities(&p, &path, &budget).unwrap();
+        let mut budget = Budget::new(1.0, 100, 7);
+        let solution = search::quantities(&p, &path, &mut budget).unwrap();
         assert_eq!(check(&p, &solution).unwrap(), 3.0);
         assert_eq!(solution.machines[0].periods[1][0].quantity, 0.25);
         p.machines[0].periods[0].capacity -= 0.125;
         assert!(matches!(
-            search::quantities(&p, &path, &budget),
+            search::quantities(&p, &path, &mut budget),
             Err(search::StartFailure::QuantityInfeasible)
         ));
     }
@@ -1258,12 +1332,12 @@ mod tests {
                 2
             ],
         };
-        let budget = Budget::new(1.0, 100, 7);
-        let solution = search::quantities(&p, &path, &budget).unwrap();
+        let mut budget = Budget::new(1.0, 100, 7);
+        let solution = search::quantities(&p, &path, &mut budget).unwrap();
         assert_eq!(check(&p, &solution).unwrap(), 0.5);
         p.production_limits[0][0] = 0.375;
         assert!(matches!(
-            search::quantities(&p, &path, &budget),
+            search::quantities(&p, &path, &mut budget),
             Err(search::StartFailure::QuantityInfeasible)
         ));
     }

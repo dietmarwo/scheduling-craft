@@ -10,10 +10,11 @@ const PIVOT_LIMIT: usize = 2048;
 pub(super) fn maximize(
     mut constraints: Vec<(Vec<f64>, f64)>,
     objective: &[f64],
-    budget: &Budget,
+    budget: &mut Budget,
 ) -> Result<Vec<f64>, StartFailure> {
     let rows = constraints.len();
     let columns = objective.len();
+    budget.decision(24, rows as u64, columns as u64);
     let rhs = columns + 1;
     let auxiliary = columns + rows;
     let mut basic: Vec<_> = (columns..auxiliary).collect();
@@ -51,7 +52,8 @@ pub(super) fn maximize(
         values: tableau,
         basic: &mut basic,
         nonbasic: &mut nonbasic,
-        pivots: 0,
+        pivots: [0, 0],
+        phase: 0,
         budget,
     };
     let lowest_rhs = (0..rows)
@@ -60,6 +62,9 @@ pub(super) fn maximize(
     if lp.values[lowest_rhs][rhs] < -TOLERANCE {
         lp.pivot(lowest_rhs, columns)?;
         lp.optimize(rows + 1, None)?;
+        if lp.values.iter().flatten().any(|value| !value.is_finite()) {
+            return Err(StartFailure::Numerical);
+        }
         if lp.values[rows + 1][rhs] < -TOLERANCE {
             return Err(StartFailure::QuantityInfeasible);
         }
@@ -72,6 +77,7 @@ pub(super) fn maximize(
             }
         }
     }
+    lp.phase = 1;
     lp.optimize(rows, Some(auxiliary))?;
     let mut solution = vec![0.0; columns];
     for (row, &variable) in lp.basic.iter().enumerate() {
@@ -89,19 +95,30 @@ struct Tableau<'a> {
     values: Vec<Vec<f64>>,
     basic: &'a mut [usize],
     nonbasic: &'a mut [usize],
-    pivots: usize,
-    budget: &'a Budget,
+    pivots: [usize; 2],
+    phase: usize,
+    budget: &'a mut Budget,
+}
+
+impl Drop for Tableau<'_> {
+    fn drop(&mut self) {
+        self.budget
+            .decision(25, self.pivots[0] as u64, self.pivots[1] as u64);
+    }
 }
 
 impl Tableau<'_> {
     fn pivot(&mut self, leaving: usize, entering: usize) -> Result<(), StartFailure> {
-        if self.budget.interrupted() {
-            return Err(StartFailure::Interrupted);
+        if let Some(reason) = StartFailure::limit(self.budget) {
+            return Err(reason);
         }
-        if self.pivots == PIVOT_LIMIT {
+        if self.pivots.iter().sum::<usize>() == PIVOT_LIMIT {
             return Err(StartFailure::Numerical);
         }
-        self.pivots += 1;
+        if !self.budget.tick() {
+            return Err(StartFailure::limit(self.budget).unwrap_or(StartFailure::Interrupted));
+        }
+        self.pivots[self.phase] += 1;
         let (before, rest) = self.values.split_at_mut(leaving);
         let (pivot, after) = rest.split_first_mut().ok_or(StartFailure::Numerical)?;
         let inverse = 1.0 / pivot[entering];
@@ -125,6 +142,9 @@ impl Tableau<'_> {
     fn optimize(&mut self, objective: usize, excluded: Option<usize>) -> Result<(), StartFailure> {
         let rhs = self.nonbasic.len();
         loop {
+            if self.budget.interrupted() {
+                return Err(StartFailure::limit(self.budget).unwrap_or(StartFailure::Interrupted));
+            }
             // Bland's rule makes degenerate choices deterministic and avoids cycling.
             let entering = self
                 .nonbasic
@@ -149,5 +169,20 @@ impl Tableau<'_> {
                 .ok_or(StartFailure::Numerical)?;
             self.pivot(leaving, column)?;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simplex_cannot_pivot_after_scoped_work_is_spent() {
+        let mut budget = Budget::new(60.0, 8, 0);
+        let result =
+            budget.within_share(8, |local| maximize(vec![(vec![-1.0], -1.0)], &[0.0], local));
+        assert_eq!(result, Err(StartFailure::WorkLimit));
+        assert_eq!(budget.moves(), 1);
+        assert!(budget.tick());
     }
 }
