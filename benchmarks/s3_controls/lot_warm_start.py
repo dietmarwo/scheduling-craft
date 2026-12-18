@@ -15,6 +15,8 @@ from .lot_reference import check
 
 
 _MAX_REPLY_BYTES = 4 * 1024 * 1024
+# SIGKILL teardown of a large HiGHS heap can take longer than tens of milliseconds.
+_REAP_SECONDS = 2.0
 _REFERENCE_STATUSES = {
     "witness", "unresolved", "proved", "infeasible", "time",
     "inconsistent_bound", "inconsistent_infeasibility", "reference_unavailable",
@@ -29,8 +31,12 @@ def _read_reply(pipe, messages):
         messages.put(None)
 
 
+def _reject_constant(name):
+    raise ValueError(f"nonfinite JSON constant {name}")
+
+
 def _decode_reply(reply):
-    result = json.loads(reply)
+    result = json.loads(reply, parse_constant=_reject_constant)
     if not isinstance(result, dict) or not {"solution", "status"} <= result.keys():
         raise ValueError("missing worker reply fields")
     candidate, status = result["solution"], result["status"]
@@ -106,7 +112,7 @@ def _independent_start(problem, deadline):
                 candidate = None
                 diagnostic.update(status="cleanup_error", error="worker group cleanup failed")
             try:
-                returncode = child.wait(timeout=0.05)
+                returncode = child.wait(timeout=_REAP_SECONDS)
             except subprocess.TimeoutExpired:
                 candidate = None
                 diagnostic.update(status="cleanup_error", error="worker could not be reaped")
@@ -115,7 +121,7 @@ def _independent_start(problem, deadline):
                 if returncode < 0:
                     diagnostic["signal"] = -returncode
             if reader is not None:
-                reader.join(timeout=0.05)
+                reader.join(timeout=_REAP_SECONDS)
                 if reader.is_alive():
                     candidate = None
                     diagnostic.update(status="cleanup_error", error="worker reply pipe stayed open")
