@@ -5,7 +5,8 @@ import signal
 import subprocess
 import sys
 import unittest
-from time import monotonic
+from threading import Event
+from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -52,6 +53,85 @@ class WorkerTests(unittest.TestCase):
                 if returncode is not None:
                     self.assertEqual(diagnostic["returncode"], returncode)
 
+    def test_nonfinite_numbers_are_rejected_even_in_nested_payloads(self):
+        for token in ("NaN", "Infinity", "-Infinity", "1e999", "-1e999"):
+            with self.subTest(token=token), self.assertRaises(ValueError):
+                warm._decode_reply(
+                    '{"status":"witness","solution":{"quantity":' + token + '}}'
+                )
+
+    def test_worker_and_reader_share_outer_cleanup_deadline(self):
+        from unittest.mock import Mock
+
+        clock = [10.0]
+        child = Mock(pid=123, returncode=None)
+        reader = Mock()
+        reader.is_alive.return_value = True
+
+        def delayed_wait(*, timeout):
+            self.assertAlmostEqual(timeout, 0.20)
+            clock[0] += timeout
+            raise subprocess.TimeoutExpired("worker", timeout)
+
+        child.wait.side_effect = delayed_wait
+        with patch.object(warm, "monotonic", side_effect=lambda: clock[0]), \
+             patch.object(warm.subprocess, "Popen", return_value=child), \
+             patch.object(warm, "Thread", return_value=reader), \
+             patch.object(warm, "Queue") as queue, \
+             patch.object(warm, "_defer_cleanup") as defer, \
+             patch.object(warm.os, "killpg", create=True):
+            queue.return_value.get.side_effect = warm.Empty
+            candidate, diagnostic = warm._independent_start(
+                {}, 10.1, cleanup_deadline=10.2
+            )
+        reader.join.assert_called_once_with(timeout=0)
+        defer.assert_called_once_with(child, reader)
+        self.assertIsNone(candidate)
+        self.assertEqual(diagnostic["status"], "cleanup_error")
+        self.assertTrue(diagnostic["cleanup_deferred"])
+
+    def test_real_child_is_reaped_after_synchronous_wait_expires(self):
+        real_popen = subprocess.Popen
+        allow_reap = Event()
+        reaped = Event()
+        processes = []
+
+        def launch(_command, **kwargs):
+            child = real_popen([sys.executable, "-c", "import time; time.sleep(30)"], **kwargs)
+            original_wait = child.wait
+            processes.append((child, original_wait))
+
+            def delayed_wait(timeout=None):
+                if timeout is not None:
+                    sleep(timeout)
+                    raise subprocess.TimeoutExpired("worker", timeout)
+                allow_reap.wait(2)
+                code = original_wait(timeout=2)
+                reaped.set()
+                return code
+
+            child.wait = delayed_wait
+            return child
+
+        try:
+            with patch.object(warm.subprocess, "Popen", side_effect=launch):
+                started = monotonic()
+                candidate, diagnostic = warm._independent_start(
+                    {}, started + 0.05, cleanup_deadline=started + 0.1
+                )
+            self.assertIsNone(candidate)
+            self.assertEqual(diagnostic["status"], "cleanup_error")
+            self.assertTrue(diagnostic["cleanup_deferred"])
+            self.assertLess(diagnostic["elapsed_s"], 0.5)
+            self.assertFalse(reaped.is_set())
+        finally:
+            allow_reap.set()
+            for child, original_wait in processes:
+                if not reaped.wait(2):
+                    original_wait(timeout=2)
+        self.assertTrue(reaped.is_set())
+        self.assertIsNotNone(processes[0][0].returncode)
+
     def test_launch_failure_does_not_leak_private_error_text(self):
         with patch.object(warm.subprocess, "Popen", side_effect=OSError("private data")):
             candidate, diagnostic = warm._independent_start({}, monotonic() + 1)
@@ -95,6 +175,19 @@ class RecoveryTests(unittest.TestCase):
                 self.assertEqual(result["stop_reason"], final.stop_reason)
                 if native_reject or candidate is broken:
                     self.assertEqual(diagnostic["status"], "candidate_rejected")
+
+    def test_cleanup_error_does_not_launch_another_solver(self):
+        import scheduling_craft as sc
+
+        problem, _ = carry_fixture()
+        empty = SimpleNamespace(solution=None, stop_reason="time_limit")
+        diagnostic = dict(status="cleanup_error", cleanup_deferred=True)
+        with patch.object(warm, "_independent_start", return_value=(None, diagnostic)), \
+             patch.object(sc, "solve", return_value=empty) as solve:
+            answer = warm.solve_with_reference(problem, 1)
+        solve.assert_called_once()
+        self.assertIsNone(answer["solution"])
+        self.assertEqual(answer["reference_status"], "cleanup_error")
 
     def test_checked_native_probe_survives_interrupted_improvement(self):
         import scheduling_craft as sc

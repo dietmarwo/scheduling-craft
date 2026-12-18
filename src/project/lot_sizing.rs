@@ -790,7 +790,15 @@ pub fn solve(
         {
             budget.decision(26, 1, trial);
             let start_key = budget.seed().wrapping_add(trial.saturating_sub(1));
-            match search::feasible_start(p, start_key, budget) {
+            let recovered = search::feasible_start(p, start_key, budget).or_else(|reason| {
+                if trial == 384 && budget.remaining_moves() >= 65_536 && !budget.stopped() {
+                    budget.decision(26, 6, trial);
+                    search::recover(p, budget)
+                } else {
+                    Err(reason)
+                }
+            });
+            match recovered {
                 Ok(candidate) => {
                     let cost = evaluate(&candidate)?;
                     budget.record(cost);

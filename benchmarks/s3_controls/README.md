@@ -106,14 +106,34 @@ taskset -c 4 "$pyjobshop_python" -B -m benchmarks.s3_controls.campaign run \
 "$python" -B -m benchmarks.s3_controls.campaign summarize "$results"/*.jsonl
 ```
 
-The output appends and resumes by model, budget, seed and arm. Replay on
-the original CPU and in the original backend environment. The runner checks
-the input digest, wheel and backend package versions and work limit before
-skipping an existing row. Use the same source revision for reproducible
-replay and one writer for each output file. The full model and budget
-matrix and follow-up criteria are in [increment7-results.md](increment7-results.md).
+The output appends and resumes by model, budget, seed and arm. Use one writer
+per file and one backend, interpreter build, scheduling build, and campaign
+revision per output file. Replay on the original CPU. Before writing, the
+runner checks the existing file's build, interpreter, and external solver
+contract, even when the requested seeds do not overlap. It also checks each
+reused row's input digest and work limit.
+
+Keep existing receipts with their original source and environment. Start a
+new output file when upgrading the receipt contract, and use the original
+runner to replay or verify historical receipts. Older external receipts which
+lack the current interpreter or package identity are run again in the new
+campaign. Do not edit historical receipts to backfill a current digest or
+mix their timings into a new paired campaign.
+
+`process_peak_rss_kib` is the Python process's cumulative high-water mark
+when sampled after an arm. Earlier arms and setup can contribute to any later
+sample. Compare whole-process peaks, or use separate solver processes if
+isolated per-arm peaks are needed. The full model and budget matrix and
+follow-up criteria are in [increment7-results.md](increment7-results.md).
 
 ## Native search and reference checks
+
+The optional lot-sizing reference worker and its output reader share a
+synchronous cleanup allowance. If teardown exceeds that allowance after the
+kill is sent, `cleanup_error` leaves the existing checked result in place,
+skips additional solving, and schedules a deferred reap when possible.
+`cleanup_deferred` records that the background wait started. It does not
+certify process exit before the request returned.
 
 Run these commands in the repository root with the selected wheel installed.
 The reference tests need the corresponding scheduling extras. Run the HiGHS

@@ -35,8 +35,15 @@ def _reject_constant(name):
     raise ValueError(f"nonfinite JSON constant {name}")
 
 
+def _finite_float(token):
+    value = float(token)
+    if not isfinite(value):
+        raise ValueError("worker number exceeds float range")
+    return value
+
+
 def _decode_reply(reply):
-    result = json.loads(reply, parse_constant=_reject_constant)
+    result = json.loads(reply, parse_constant=_reject_constant, parse_float=_finite_float)
     if not isinstance(result, dict) or not {"solution", "status"} <= result.keys():
         raise ValueError("missing worker reply fields")
     candidate, status = result["solution"], result["status"]
@@ -50,12 +57,27 @@ def _decode_reply(reply):
     return candidate, status
 
 
-def _independent_start(problem, deadline):
+def _defer_cleanup(child, reader):
+    # The group has already received SIGKILL. A process in kernel teardown
+    # may outlive the deadline and still needs a wait while this parent lives.
+    def finish():
+        try:
+            child.wait()
+        finally:
+            if reader is not None:
+                reader.join()
+            else:
+                child.stdout.close()
+
+    Thread(target=finish, daemon=True, name="lot-reference-reaper").start()
+
+
+def _independent_start(problem, deadline, *, cleanup_deadline=None):
     started = monotonic()
     command = [sys.executable, "-m", __spec__.name, "--reference-worker"]
     child = reader = candidate = None
     diagnostic = dict(status="launch_error", returncode=None, signal=None, error=None,
-                      reference_check=None, native_check=None)
+                      reference_check=None, native_check=None, cleanup_deferred=False)
     try:
         payload = json.dumps(problem, allow_nan=False).encode()
         with TemporaryFile() as worker_input:
@@ -101,6 +123,11 @@ def _independent_start(problem, deadline):
                           error="worker I/O failed")
     finally:
         if child is not None:
+            # Reader and worker share one allowance. Never spend it twice or
+            # borrow time beyond the caller's finalization reserve.
+            reap_by = monotonic() + _REAP_SECONDS
+            if cleanup_deadline is not None:
+                reap_by = min(reap_by, cleanup_deadline)
             try:
                 if os.name == "posix":
                     os.killpg(child.pid, signal.SIGKILL)
@@ -111,9 +138,11 @@ def _independent_start(problem, deadline):
             except OSError:
                 candidate = None
                 diagnostic.update(status="cleanup_error", error="worker group cleanup failed")
+            pending = False
             try:
-                returncode = child.wait(timeout=_REAP_SECONDS)
+                returncode = child.wait(timeout=max(0, reap_by - monotonic()))
             except subprocess.TimeoutExpired:
+                pending = True
                 candidate = None
                 diagnostic.update(status="cleanup_error", error="worker could not be reaped")
             else:
@@ -121,12 +150,20 @@ def _independent_start(problem, deadline):
                 if returncode < 0:
                     diagnostic["signal"] = -returncode
             if reader is not None:
-                reader.join(timeout=_REAP_SECONDS)
+                reader.join(timeout=max(0, reap_by - monotonic()))
                 if reader.is_alive():
+                    pending = True
                     candidate = None
                     diagnostic.update(status="cleanup_error", error="worker reply pipe stayed open")
-            else:
+            elif not pending:
                 child.stdout.close()
+            if pending:
+                try:
+                    _defer_cleanup(child, reader)
+                except RuntimeError:
+                    diagnostic.update(status="cleanup_error", error="could not start deferred worker cleanup")
+                else:
+                    diagnostic["cleanup_deferred"] = True
         diagnostic["elapsed_s"] = monotonic() - started
     return candidate, diagnostic
 
@@ -188,7 +225,11 @@ def solve_with_reference(problem_data, seconds, *, seed=41, probe_moves=4096):
     else:
         now = monotonic()
         if now < deadline:
-            candidate, diagnostic = _independent_start(problem_data, now + (deadline - now) / 2)
+            remaining = deadline - now
+            candidate, diagnostic = _independent_start(
+                problem_data, now + remaining / 2,
+                cleanup_deadline=deadline - min(0.030, remaining / 10),
+            )
             reference_status = diagnostic["status"]
             if candidate is not None and monotonic() < deadline:
                 cost = _check_reference_candidate(sc, problem, problem_data, candidate, diagnostic)

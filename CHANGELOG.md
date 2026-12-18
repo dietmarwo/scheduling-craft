@@ -7,6 +7,24 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 
 ## [Unreleased]
 
+- The optional lot-sizing reference worker rejects overflowing JSON decimals
+  and shares a single two-second cleanup allowance between its process and
+  reply thread, bounded by the caller's remaining time.
+
+- With `lot-sizing-search`, retry compact cold lot-sizing instances with a
+  bounded setup-prefix beam after the first 384 construction and search trials
+  if ordinary recovery still has no checked solution and at least 65,536 moves
+  remain. The beam handles up to two machines, six items and twelve periods.
+  It keeps up to sixteen feasible prefixes, considers at most three setup
+  changes per machine and period, and sends at most 256 ranked prefixes per
+  period to the continuous quantity solver. It uses at most one eighth of
+  remaining work and time. Beam failure leaves the ordinary search running.
+- Skip infeasible setup paths when a production upper bound cannot cover a
+  demand prefix. Small-instance enumeration retains its dispatch threshold and
+  one-sixteenth limit on remaining time and work. These changes are active
+  when `lot-sizing-search` is enabled. The 2,048-move recovery floor,
+  per-pivot accounting and checked warm-start behavior remain in effect.
+
 - Charge each lot-sizing simplex pivot to the caller and its local budget
   with `lot-sizing-search`. Work accounting version 2 changes the meaning of
   a fixed move cap. Keep interrupted enumeration inconclusive and try

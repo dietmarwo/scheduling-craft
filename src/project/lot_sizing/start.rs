@@ -7,7 +7,7 @@ const REPAIR_PATHS: usize = 24;
 const START_WORK_FLOOR: u64 = 2048;
 
 #[derive(Clone, Copy)]
-struct Deficit {
+pub(super) struct Deficit {
     item: usize,
     deadline: usize,
 }
@@ -256,7 +256,7 @@ fn path(
 // An upper bound per item and period given the full ordered machine path.
 // Reserve minima for other items only when their run starts and ends in
 // this period. Runs spanning boundaries can use capacity in either period.
-fn earliest_deficit(p: &Problem, route: &Solution) -> Option<Deficit> {
+pub(super) fn earliest_deficit(p: &Problem, route: &Solution) -> Option<Deficit> {
     let horizon = p.demands[0].len();
     let mut upper = vec![vec![0.0; p.demands.len()]; horizon];
     for (machine, schedule) in p.machines.iter().zip(&route.machines) {
