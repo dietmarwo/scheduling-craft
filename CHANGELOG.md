@@ -30,9 +30,11 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
   a fixed move cap. Keep interrupted enumeration inconclusive and try
   neighbouring setup paths after a missed construction. The fallback start
   gets at least 2,048 moves while the caller has them.
-  Under a fixed move cap, lot-sizing results can be worse than with 0.2.0,
-  mainly around 10^5 moves (72 generated cases, seeds 41-44: 23 worse and 4
-  better), because pivots consume the enumeration and reoptimization shares.
+  Under a fixed move cap, single lot-sizing results can be worse than with
+  0.2.0, because pivots consume the enumeration and reoptimization shares.
+  With the setup-prefix recovery above, on 72 generated cases, seeds 41-44,
+  at 100,000 moves: 9 better, 4 worse, 100 schedules found where 0.2.0 found
+  none, none lost; at 1,000,000 moves 3 cases are still worse.
   Time-only limits (`max_moves=None`) are not affected. An enumeration gain
   now replaces the working schedule only when there is none, so a warm start
   or a fallback schedule stays the working path.
