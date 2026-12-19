@@ -13,8 +13,9 @@ Recovery and repair steps for the lot-sizing, cyclic berth, quay and crew
 searches in the Python wheels. Lot sizing counts work differently (work
 accounting version 2), so answers, move counts and traces at a fixed move cap
 can differ from 0.2.0. Time-only limits (`max_moves=None`) are not affected by
-the new accounting. Pin `scheduling-craft==0.2.0` to keep the earlier
-behaviour.
+the new accounting, but the new recovery and repair steps change time-only
+results as well, mostly for the better (see Results). Pin
+`scheduling-craft==0.2.0` to keep the earlier behaviour.
 
 These feature-enabled searches can change fixed-work answers and traces.
 A completed heuristic search does not establish optimality or infeasibility.
@@ -69,6 +70,25 @@ A completed heuristic search does not establish optimality or infeasibility.
 - The optional lot-sizing reference worker rejects overflowing JSON decimals
   and shares a single two-second cleanup allowance between its process and
   reply thread, bounded by the caller's remaining time.
+
+### Results
+
+Review measurements against the published 0.2.0 wheel on generated instances,
+one worker. They describe these instances and this host only.
+
+- **Time-only calls**: 377 per version over all 42 models at 0.2, 1 and 5
+  seconds. No call of either version returned late and every result passed
+  its check. 0.3.0 was better on 25, equal on 332 and worse on 15. Three
+  lot-sizing cases got a schedule only from 0.3.0, none only from 0.2.0.
+- **Persistent losses**: one enlarged quay case with 22 ships is 1.0% and 2.8%
+  worse for two seeds, because the 0.3.0 search ends on its own earlier, and
+  one enlarged cyclic berth case with 12 vessels is 0.4% worse. More time
+  changes neither. One lot-sizing case is worse at 0.2 and 1 second and equal
+  at 10 seconds.
+- **Lot sizing at 100,000 moves**: 156 calls, 4 better, 99 equal, 1 worse;
+  50 schedules found only by 0.3.0, none only by 0.2.0.
+- Limits of 60 and 300 seconds, more than one worker and warm starts were
+  not measured.
 
 ## [0.2.0] - 2026-12-17
 
