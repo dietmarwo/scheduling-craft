@@ -7,6 +7,28 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 
 ## [Unreleased]
 
+### Added
+
+- `shuttle.solve` accepts a checked start plan as the keyword argument
+  `initial`. An invalid plan raises `ValueError`; a valid one is returned if
+  search finds nothing better, also with a zero time limit or when the
+  optional backend fails.
+
+### Fixed
+
+- `shuttle.solve` no longer stops after its construction portfolio when no
+  plan passed the checker. With the `cp` extra it packs released riders into
+  synchronized departures, on a grid from the first release and on a grid
+  ending at the last departure, before the dispatch model, and then keeps
+  retrying constructions while time remains. More near-saturated feasible
+  instances return a checked plan for every seed; `None` remains possible
+  and still does not prove infeasibility.
+- The CP-SAT dispatch model stops building inside the reserve that its
+  solution extraction uses, so releasing a large unfinished model no longer
+  makes a call return about 0.1 s late.
+- The optional lot-sizing warm-start example keeps its checked incumbent when
+  the final native improvement raises or returns a rejected schedule.
+
 ## [0.4.0] - 2026-12-19
 
 A Python solver for fixed-route shuttle dispatch, and stronger searches for

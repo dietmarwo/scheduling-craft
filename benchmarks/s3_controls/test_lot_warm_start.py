@@ -204,6 +204,20 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(result["objective"], 2)
         self.assertEqual(result["stop_reason"], "cancelled")
 
+    def test_checked_probe_survives_improvement_exception_or_invalid_solution(self):
+        import scheduling_craft as sc
+
+        problem, witness = carry_fixture()
+        probe = SimpleNamespace(solution=witness, stop_reason="move_limit")
+        broken = SimpleNamespace(solution={"machines": []}, stop_reason="time_limit")
+        for failure in (RuntimeError("improvement failed"), broken):
+            with self.subTest(failure=failure), \
+                 patch.object(sc, "solve", side_effect=[probe, failure]):
+                result = warm.solve_with_reference(problem, 1)
+                self.assertEqual(result["solution"], witness)
+                self.assertEqual(result["objective"], 2)
+                self.assertEqual(result["stop_reason"], "improvement_error")
+
 
 if __name__ == "__main__":
     unittest.main()

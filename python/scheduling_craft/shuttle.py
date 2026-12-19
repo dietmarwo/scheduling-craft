@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from copy import deepcopy
 from dataclasses import dataclass
 from heapq import heapify, heappop, heappush
 from itertools import accumulate
@@ -435,31 +436,170 @@ def _dispatch_times(case, deadline, limit):
     return sorted(times)
 
 
-def _cp_search(case, incumbent, deadline, seed):
+def _trip_windows(case, fleet, people):
+    """Return forced trip spacing when every vehicle must make all possible trips."""
+    shortest = min(case.routes[route].duration for route in case.active)
+    span = case.last - case.events[0]
+    count, slack = divmod(span, shortest)
+    if (people + case.capacity - 1) // case.capacity == fleet * (count + 1):
+        return shortest, count, slack
+    return None
+
+
+def _cp_model(deadline):
     # The first OR-Tools import takes about 0.2 s and cannot be interrupted;
     # model construction also needs time before the first deadline check.
     if deadline - monotonic() < (0.1 if "ortools.sat.python.cp_model" in sys.modules else 0.35):
-        return incumbent
+        return None
     try:
         from ortools.sat.python import cp_model
     except ImportError:
-        return incumbent
-    if monotonic() >= deadline:
+        return None
+    return cp_model if monotonic() < deadline else None
+
+
+def _split_board(case, time, route, board, schedule):
+    """Split one route's combined boardings into nonempty capacity-sized loads."""
+    load = [0] * len(board)
+    space = case.capacity
+    for index, count in enumerate(board):
+        while count:
+            moved = min(space, count)
+            count -= moved
+            space -= moved
+            load[index] = moved
+            if not space:
+                schedule.append((time, route, tuple(load)))
+                load = [0] * len(board)
+                space = case.capacity
+    if space < case.capacity:
+        schedule.append((time, route, tuple(load)))
+
+
+def _wave_floor(case, deadline, seed):
+    """Try independent synchronized departures before building a global model."""
+    first = case.events[0]
+    shortest = min(case.min_duration.values())
+    rounds = (case.last - first) // shortest + 1
+    return _wave_grid(case, deadline, seed, first, shortest, rounds)
+
+
+def _shifted_wave_floor(case, deadline, seed):
+    """Recover overflow between waves by trying a grid aligned to the cutoff."""
+    first = case.events[0]
+    shortest = min(case.min_duration.values())
+    steps, slack = divmod(case.last - first, shortest)
+    if not slack:
+        return None
+    return _wave_grid(case, deadline, seed, first + slack, shortest, steps + 1)
+
+
+def _wave_grid(case, deadline, seed, first, shortest, rounds):
+    """Cover one grid of waves, including riders released before its first departure."""
+    people = sum(case.total.values())
+    fleet = min(case.fleet, people)
+    # A floor on this grid cannot fit if any wave's arrivals exceed its seats.
+    # Keep the preprocessing proportional to the number of nonempty releases.
+    waves = defaultdict(lambda: defaultdict(int))
+    for time, counts in case.arrivals:
+        rank = max(0, min(rounds - 1, (time - first + shortest - 1) // shortest))
+        for stop, count in counts.items():
+            waves[rank][stop] += count
+    if any(sum(counts.values()) > fleet * case.capacity for counts in waves.values()):
+        return None
+    if max(case.capacity, fleet, people) >= 2**60:
+        return None
+    cp_model = _cp_model(deadline)
+    if cp_model is None:
+        return None
+
+    schedule = []
+    for rank, demand in sorted(waves.items()):
+        time = case.last if rank == rounds - 1 else first + rank * shortest
+        next_time = case.last if rank + 1 == rounds - 1 else time + shortest
+        spare = fleet * case.capacity - sum(demand.values())
+        trip_counts = []
+        boarding = defaultdict(list)
+        loads = []
+        model = cp_model.CpModel()
+        for index, (route_id, active) in enumerate(case.active.items()):
+            if index % 128 == 0 and monotonic() >= deadline:
+                return None
+            route = case.routes[route_id]
+            if rank < rounds - 1 and time + route.duration > next_time:
+                continue
+            eligible = [(i, stop, demand[stop]) for i, stop, _ in active if stop in demand]
+            if not eligible:
+                continue
+            quantity = sum(n for _, _, n in eligible)
+            max_trips = min(fleet, (quantity + min(spare, case.capacity - 1)) // case.capacity)
+            if not max_trips:
+                continue
+            trips = model.new_int_var(0, max_trips, "")
+            trip_counts.append(trips)
+            board = {}
+            for i, stop, count in eligible:
+                board[i] = model.new_int_var(0, count, "")
+                boarding[stop].append(board[i])
+            load = sum(board.values())
+            model.add(load <= case.capacity * trips)
+            if spare < case.capacity:
+                model.add(load >= case.capacity * trips - spare)
+            loads.append((route_id, board))
+        if demand.keys() - boarding.keys():
+            return None
+        for stop, count in demand.items():
+            model.add(sum(boarding[stop]) == count)
+        model.add(sum(trip_counts) <= fleet)
+        remaining = deadline - monotonic()
+        if remaining <= 0.01:
+            return None
+        solver = cp_model.CpSolver()
+        solver.parameters.max_time_in_seconds = 0.85 * remaining
+        solver.parameters.num_workers = 1
+        solver.parameters.random_seed = seed % (2**31 - 1)
+        if solver.solve(model) not in (cp_model.FEASIBLE, cp_model.OPTIMAL):
+            return None
+        for route_id, variables in loads:
+            board = [0] * len(case.routes[route_id].stops)
+            for i, count in variables.items():
+                board[i] = solver.value(count)
+            _split_board(case, time, route_id, board, schedule)
+    return case.pack(schedule)
+
+
+def _cp_search(case, incumbent, deadline, seed):
+    cp_model = _cp_model(deadline)
+    if cp_model is None:
         return incumbent
 
     route_positions = sum(map(len, case.active.values()))
     release_buckets = sum(map(len, case.releases.values()))
     largest_ride = max(ride for active in case.active.values() for _, _, ride in active)
     unit_cost = case.wait * case.last + case.ride * largest_ride
-    fleet = min(case.fleet, sum(case.total.values()))
+    people = sum(case.total.values())
+    fleet = min(case.fleet, people)
     max_times = min(12_000 // len(case.active), 36_000 // route_positions)
     if (not max_times or release_buckets > 30_000
-            or max(case.capacity, fleet, sum(case.total.values()), unit_cost) >= 2**60):
+            or max(case.capacity, fleet, people, unit_cost) >= 2**60):
         return incumbent
+    windows = _trip_windows(case, fleet, people)
     model = cp_model.CpModel()
     # Keep incumbent times in the reduced set. Stop at a projected size limit
     # proportional to both the number of routes and their boarding variables.
-    times = _dispatch_times(case, min(deadline, monotonic() + 0.04), max_times)
+    if windows is None:
+        times = _dispatch_times(case, min(deadline, monotonic() + 0.04), max_times)
+    else:
+        shortest, final_rank, slack = windows
+        first = case.events[0]
+        # Each rank lies in a disjoint window. Enumerate the whole support
+        # when it fits, including late release times in the final window.
+        if (final_rank + 1) * (slack + 1) <= max_times:
+            times = [first + rank * shortest + offset
+                     for rank in range(final_rank + 1) for offset in range(slack + 1)]
+        else:
+            times = _dispatch_times(case, min(deadline, monotonic() + 0.04), max_times)
+            times = [time for time in times if (time - first) % shortest <= slack]
     hints = {}
     if incumbent is not None:
         for trip in incumbent["trips"]:
@@ -474,28 +614,61 @@ def _cp_search(case, incumbent, deadline, seed):
     extras = [time for time in times if time not in required]
     room = min(len(extras), max_times - len(required))
     times = sorted(required.union(extras[i * len(extras) // room] for i in range(room)))
+    # Freeing an unfinished model also takes time, so building stops with the
+    # same reserve that extraction needs after a solve.
+    extraction_reserve = min(0.25, 0.05 + 0.000003 * len(times) * route_positions)
+    build_deadline = deadline - extraction_reserve
 
     release_times = {s: [time for time, _ in rows] for s, rows in case.releases.items()}
     prefix = {s: list(accumulate(count for _, count in rows)) for s, rows in case.releases.items()}
+    previous_departure = None
+    arrived = 0
+    arrivals = iter(case.arrivals)
+    arrival = next(arrivals, None)
+    seats = case.capacity * fleet
+    fixed_departures = windows is not None and not slack
     board_groups = defaultdict(list)
     fleet_deltas = defaultdict(list)
+    rank_trips = defaultdict(list)
     objective = []
     dispatches = []
     for time in times:
-        if monotonic() >= deadline:
+        if monotonic() >= build_deadline:
             return incumbent
+        if fixed_departures:
+            rank = (time - first) // shortest
+            # At most this many passengers could remain from earlier ranks,
+            # even if all unused seats in the timetable were used up there.
+            unused_seats = (final_rank + 1) * seats - people
+            backlog = arrived - rank * seats + unused_seats
+            while arrival is not None and arrival[0] <= time:
+                arrived += sum(arrival[1].values())
+                arrival = next(arrivals, None)
         eligible = {}
         for stop in case.total:
-            batch = bisect_right(release_times[stop], time) - 1
-            if batch >= 0:
-                eligible[stop] = batch, prefix[stop][batch]
+            index = bisect_right(release_times[stop], time) - 1
+            if index >= 0:
+                ready = prefix[stop][index]
+                if fixed_departures and previous_departure is not None:
+                    earlier = bisect_right(release_times[stop], previous_departure) - 1
+                    if earlier >= 0:
+                        ready = min(ready, ready - prefix[stop][earlier] + backlog)
+                if ready > 0:
+                    eligible[stop] = index, ready
+        previous_departure = time
         for route_id, active in case.active.items():
             route = case.routes[route_id]
+            if windows is not None:
+                rank, offset = divmod(time - first, shortest)
+                if rank < final_rank and offset + route.duration > shortest + slack:
+                    continue
             quantity = sum(eligible[stop][1] for _, stop, _ in active if stop in eligible)
             if not quantity:
                 continue
             max_trips = min(fleet, (quantity + case.capacity - 1) // case.capacity)
             trips = model.new_int_var(0, max_trips, "")
+            if windows is not None:
+                rank_trips[rank].append(trips)
             hint = hints.get((time, route_id))
             if incumbent is not None:
                 model.add_hint(trips, hint[0] if hint else 0)
@@ -512,18 +685,25 @@ def _cp_search(case, incumbent, deadline, seed):
                 board[index] = count
                 board_groups[stop, batch].append(count)
                 # The release accounting is a constant across complete plans.
-                objective.append((case.wait * time + case.ride * ride) * count)
+                if incumbent is not None:
+                    objective.append((case.wait * time + case.ride * ride) * count)
             load = sum(board.values())
             model.add(load <= case.capacity * trips)
             model.add(load >= trips)
             dispatches.append((time, route_id, board))
+
+    if windows is not None:
+        if len(rank_trips) != final_rank + 1:
+            return incumbent
+        for trips in rank_trips.values():
+            model.add(sum(trips) == fleet)
 
     # Carry each stop's outstanding queue between release buckets. A bucket
     # contains all boards before the following release.
     for stop, rows in case.releases.items():
         queue = 0
         for batch, (_, count) in enumerate(rows):
-            if batch % 128 == 0 and monotonic() >= deadline:
+            if batch % 128 == 0 and monotonic() >= build_deadline:
                 return incumbent
             carry = (model.new_int_var(0, prefix[stop][batch], "")
                      if batch + 1 < len(rows) else 0)
@@ -533,13 +713,13 @@ def _cp_search(case, incumbent, deadline, seed):
     # before checking capacity, so a vehicle can depart on its return time.
     occupied = 0
     for index, (_, deltas) in enumerate(sorted(fleet_deltas.items())):
-        if index % 128 == 0 and monotonic() >= deadline:
+        if index % 128 == 0 and monotonic() >= build_deadline:
             return incumbent
         current = model.new_int_var(0, fleet, "")
         model.add(current == occupied + sum(deltas))
         occupied = current
-    model.minimize(sum(objective))
-    extraction_reserve = min(0.25, 0.05 + 0.000003 * len(times) * route_positions)
+    if incumbent is not None:
+        model.minimize(sum(objective))
     remaining = deadline - monotonic() - extraction_reserve
     if remaining <= 0:
         return incumbent
@@ -555,21 +735,7 @@ def _cp_search(case, incumbent, deadline, seed):
         board = [0] * len(case.routes[route_id].stops)
         for index, count in variables.items():
             board[index] = solver.value(count)
-        # Split a route/time group into successive capacity-sized loads.
-        load = [0] * len(board)
-        space = case.capacity
-        for index, count in enumerate(board):
-            while count:
-                moved = min(space, count)
-                count -= moved
-                space -= moved
-                load[index] = moved
-                if not space:
-                    schedule.append((time, route_id, tuple(load)))
-                    load = [0] * len(board)
-                    space = case.capacity
-        if space < case.capacity:
-            schedule.append((time, route_id, tuple(load)))
+        _split_board(case, time, route_id, board, schedule)
     candidate = case.pack(schedule)
     try:
         case.evaluate(candidate)
@@ -585,48 +751,101 @@ def _better(incumbent, candidate):
     return incumbent
 
 
-def solve(instance: dict, time_limit: float = 1.0, seed: int = 0) -> Plan | None:
-    """Return the best checked dispatch found within a cooperative time limit."""
+def _checked_better(case, incumbent, candidate):
+    if _better(incumbent, candidate) is not incumbent:
+        try:
+            case.evaluate(candidate)
+        except ValueError:
+            return incumbent
+        return candidate
+    return incumbent
+
+
+def _model_attempt(case, incumbent, search, *args):
+    try:
+        return _checked_better(case, incumbent, search(case, *args))
+    except Exception:
+        # A backend failure leaves the checked incumbent available and other
+        # construction methods can still run.
+        return incumbent
+
+
+def solve(instance: dict, time_limit: float = 1.0, seed: int = 0, *,
+          initial: Plan | None = None) -> Plan | None:
+    """Return the best checked dispatch found, optionally improving an initial plan."""
     if type(time_limit) not in (int, float) or not isfinite(time_limit) or time_limit < 0:
         raise ValueError("time_limit must be finite and nonnegative")
     _integer(seed, "seed")
     deadline = monotonic() + time_limit
     case = _Case(instance)
+    best = None
+    if initial is not None:
+        case.evaluate(initial)
+        best = deepcopy(initial)
     people = sum(case.total.values())
     if not people:
         return dict(trips=[], objective_value=0)
+    if monotonic() >= deadline:
+        return best
+    # A checked initial plan outranks these quick infeasibility screens.
     if not case.fleet or case.events[-1] > case.last or case.total.keys() - case.min_ride.keys():
-        return None
+        return best
+    rounds, slack = divmod(case.last - case.events[0], min(case.min_duration.values()))
+    if people > case.fleet * case.capacity * (rounds + 1):
+        return best
     rng = Random(seed)
-    best = None
     configurations = [(0.3, 0.15, 0, 0), (0.05, 0.06, 0, 0),
                       (0.7, 0.06, 0, 0), (0.3, 0.3, 0, 0),
                       (0.2, 0.15, 0.35, 0), (0.25, 0.15, 0.7, 0)]
     configurations.extend((rng.uniform(0.05, 1), rng.uniform(0.01, 0.5),
                            rng.choice((0, 0.2, 0.5)), 0.25) for _ in range(12))
     greedy_deadline = min(deadline, monotonic() + 0.2 * time_limit)
-    for i, weights in enumerate(configurations):
-        # Without a witness, construction may use the whole budget.
-        stop = greedy_deadline if best is not None else deadline
-        if monotonic() >= stop:
-            break
-        if i % 2:
-            duration, _, urgency, noise = weights
-            candidate = _reverse(case, stop, duration + 0.3, urgency + 0.3, noise, rng)
-        else:
-            candidate = _greedy(case, stop, *weights, rng)
-        best = _better(best, candidate)
+    try:
+        for i, weights in enumerate(configurations):
+            # Without a witness, construction may use the whole budget.
+            stop = greedy_deadline if best is not None else deadline
+            if monotonic() >= stop:
+                break
+            if i % 2:
+                duration, _, urgency, noise = weights
+                candidate = _reverse(case, stop, duration + 0.3, urgency + 0.3, noise, rng)
+            else:
+                candidate = _greedy(case, stop, *weights, rng)
+            best = _checked_better(case, best, candidate)
 
-    if people <= 12 and len(case.active) <= 24:
-        best, complete = _small_search(case, best, deadline)
-        if complete:
-            if best is not None:
-                case.evaluate(best)
-            return best
+        if people <= 12 and len(case.active) <= 24 and monotonic() < deadline:
+            candidate, complete = _small_search(case, best, deadline)
+            best = _checked_better(case, best, candidate)
+            if complete:
+                return best
+    except Exception:
+        if best is None:
+            raise
+        return best
+    # Try both wave grids before the dispatch model. Each grid solves one small
+    # model per wave, while the dispatch model can use most of the budget.
+    for grid in (_wave_floor, _shifted_wave_floor) if slack else (_wave_floor,):
+        if best is None and monotonic() < deadline:
+            now = monotonic()
+            stop = min(deadline, now + max(0.4 * (deadline - now), 0.4))
+            best = _model_attempt(case, best, grid, stop, seed)
+    if best is None and monotonic() < deadline:
+        # Give the dispatch model an early attempt and leave time for
+        # construction retries if it cannot provide a witness.
+        now = monotonic()
+        stop = min(deadline, now + max(0.6 * (deadline - now), 0.4))
+        best = _model_attempt(case, best, _cp_search, best, stop, seed)
+        while best is None and monotonic() < deadline:
+            candidate = _greedy(case, deadline, rng.uniform(0.05, 1),
+                                rng.uniform(0.01, 0.5), rng.uniform(0, 0.7),
+                                rng.uniform(0.1, 0.8), rng)
+            best = _checked_better(case, best, candidate)
+            if best is None and monotonic() < deadline:
+                candidate = _reverse(case, deadline, rng.uniform(0.35, 1.3),
+                                     rng.uniform(0.3, 1), rng.uniform(0.1, 0.8), rng)
+                best = _checked_better(case, best, candidate)
     if (monotonic() < deadline and
             (best is None or best["objective_value"] > case.ride * sum(
                 case.min_ride[stop] * count for stop, count in case.total.items()))):
-        best = _cp_search(case, best, deadline, seed)
-    if best is not None:
-        case.evaluate(best)
+        best = _model_attempt(case, best, _cp_search, best, deadline, seed)
     return best

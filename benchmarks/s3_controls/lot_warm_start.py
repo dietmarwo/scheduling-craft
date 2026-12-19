@@ -246,18 +246,23 @@ def solve_with_reference(problem_data, seconds, *, seed=41, probe_moves=4096):
     stop_reason = probe.stop_reason
     remaining = deadline - monotonic()
     if remaining > 0 and (diagnostic is None or diagnostic["status"] != "cleanup_error"):
-        result = sc.solve(
-            problem,
-            # A native probe is a fallback incumbent. Feeding it back as an
-            # initial schedule would change the seeded restart trajectory.
-            initial=start if source == "reference" else None,
-            limits=sc.Limits(seconds=remaining - min(0.030, remaining / 10), seed=seed),
-        )
-        stop_reason = result.stop_reason
-        if result.solution is not None:
-            cost = _check_native(sc, problem, problem_data, result.solution)
-            if objective is None or cost < objective:
-                start, objective = result.solution, cost
+        try:
+            result = sc.solve(
+                problem,
+                # A native probe is a fallback incumbent. Feeding it back as an
+                # initial schedule would change the seeded restart trajectory.
+                initial=start if source == "reference" else None,
+                limits=sc.Limits(seconds=remaining - min(0.030, remaining / 10), seed=seed),
+            )
+            stop_reason = result.stop_reason
+            if result.solution is not None:
+                cost = _check_native(sc, problem, problem_data, result.solution)
+                if objective is None or cost < objective:
+                    start, objective = result.solution, cost
+        except Exception:
+            if start is None:
+                raise
+            stop_reason = "improvement_error"
     return dict(source=source, reference_status=reference_status, reference_diagnostic=diagnostic,
                 objective=objective, solution=start, stop_reason=stop_reason)
 
