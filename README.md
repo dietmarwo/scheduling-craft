@@ -74,7 +74,7 @@ Prebuilt wheels on [PyPI](https://pypi.org/project/scheduling-craft/) cover CPyt
 python -m pip install scheduling-craft
 ```
 
-Pin the version (`scheduling-craft==0.2.0`) for reproducible runs; the API can still change before 1.0. To build from the repository root instead, use CPython 3.10 or newer, a C linker and recent stable Rust (tested with 1.90 and 1.97):
+Pin the version (`scheduling-craft==0.3.0`) for reproducible runs; the API can still change before 1.0. To build from the repository root instead, use CPython 3.10 or newer, a C linker and recent stable Rust (tested with 1.90 and 1.97):
 
 ```sh
 python -m pip install .
@@ -136,6 +136,9 @@ The CLI reads one JSON object with `problem` and optional `solution` on standard
 The Python build selects twelve searches explicitly in `pyproject.toml`. The
 wheels contain them from 0.2.0 on; the 0.1.1 wheels have none. Inspect
 `scheduling_craft.native_searches()` to see which searches were compiled.
+0.3.0 adds recovery and repair steps to the lot-sizing, cyclic berth, quay
+and crew searches, and lot sizing counts each simplex pivot as work
+([lot sizing](docs/lot_sizing.md#interpreting-work-and-failed-starts)).
 A search may skip inputs outside its supported range or return to the ordinary
 solver when the budget runs out. The function reports compiled options only.
 These searches need no external Python solvers.
