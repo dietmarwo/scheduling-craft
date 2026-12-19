@@ -28,7 +28,7 @@ python -m pip install scheduling-craft
 
 The wheels use the stable ABI (`abi3`), so one wheel serves CPython 3.10 and every later version on Linux (x86-64, aarch64), macOS (x86-64, arm64) and Windows (x64). Other platforms build from the source distribution, which needs a recent stable Rust.
 
-Optional extras: `scheduling-craft[mip]` adds HiGHS, SciPy and NumPy for the duty-selection and dispatch controls and the four energy planning entry points; `scheduling-craft[cp]` adds the OR-Tools CP-SAT job-shop control.
+Optional extras: `scheduling-craft[mip]` adds HiGHS, SciPy and NumPy for the duty-selection and dispatch controls and the four energy planning entry points; `scheduling-craft[cp]` adds the OR-Tools CP-SAT job-shop control and shuttle dispatch optimization.
 
 ## Example
 
@@ -47,6 +47,10 @@ print(result.solution, result.stats)
 The two final loads are 15 and 15. `solve(p, limits=...)` constructs and improves in one call; `improve(p, solution, limits=...)` resumes from a checked schedule; `validate(p)` raises on malformed models. Pass `cancel=sc.Cancellation()` to stop a search from another thread.
 
 ## Models
+
+The separate Python `scheduling_craft.shuttle` solver handles catalogue routes,
+passenger releases and reusable vehicles. The **cp** extra enables optional
+CP-SAT improvement.
 
 | Family | Models |
 |---|---|

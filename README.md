@@ -55,6 +55,9 @@ Development status: alpha. Each model supports the specific assumptions in its g
 
 ### Explicit optimization backends
 
+The Python [shuttle dispatch solver](docs/shuttle.md) handles catalogue routes,
+passenger releases and reusable vehicles. It can use the optional **cp** extra.
+
 Install the **mip** extra for these research entry points. Network models use the functions in their guides. They have no entry in the native CLI. Robust appointments also offers a native witness validator.
 
 | Model | Guide | Example |

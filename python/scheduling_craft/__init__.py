@@ -9,6 +9,7 @@ from time import perf_counter
 from typing import Any
 
 from . import _native, energy, parallel, project, roster, shop, transit, scenario, terminal
+from . import shuttle as shuttle
 from ._native import Cancellation as Cancellation
 
 __version__ = "0.3.0"
