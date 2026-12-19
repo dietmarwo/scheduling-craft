@@ -14,6 +14,11 @@ a search is enabled. Keep the package version and the compiled feature list
 with benchmark results. For earlier packages, including 0.1.1, this
 query is unavailable.
 
+0.3.0 adds recovery and repair steps to the lot-sizing, cyclic berth, quay
+and crew searches. From 0.3.0 on, lot sizing also counts each simplex pivot
+as work, so a fixed move cap stops at a different point than in 0.2.0.
+Time-only limits are not affected by that change.
+
 
 ## Install
 

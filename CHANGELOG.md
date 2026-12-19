@@ -7,10 +7,24 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 
 ## [Unreleased]
 
-- The optional lot-sizing reference worker rejects overflowing JSON decimals
-  and shares a single two-second cleanup allowance between its process and
-  reply thread, bounded by the caller's remaining time.
+## [0.3.0] - 2026-12-18
 
+Recovery and repair steps for the lot-sizing, cyclic berth, quay and crew
+searches in the Python wheels. Lot sizing counts work differently (work
+accounting version 2), so answers, move counts and traces at a fixed move cap
+can differ from 0.2.0. Time-only limits (`max_moves=None`) are not affected by
+the new accounting. Pin `scheduling-craft==0.2.0` to keep the earlier
+behaviour.
+
+These feature-enabled searches can change fixed-work answers and traces.
+A completed heuristic search does not establish optimality or infeasibility.
+
+### Added
+
+- Add a bounded setup and joint quantity repair when ordinary lot sizing
+  construction has no witness. Preserve checked starts and the narrow
+  stagnation rule. See the optional independent start example in
+  `benchmarks/s3_controls/lot_warm_start.py`.
 - With `lot-sizing-search`, retry compact cold lot-sizing instances once, at
   trial 384, with a bounded setup-prefix beam if ordinary recovery still has
   no checked solution and at least 65,536 moves remain. The beam handles up
@@ -19,11 +33,11 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
   changes per machine and period, and sends at most 256 ranked prefixes per
   period to the continuous quantity solver. It uses at most one eighth of
   remaining work and time. Beam failure leaves the ordinary search running.
-- Skip infeasible setup paths when a production upper bound cannot cover a
-  demand prefix. Small-instance enumeration retains its dispatch threshold and
-  one-sixteenth limit on remaining time and work. These changes are active
-  when `lot-sizing-search` is enabled. The 2,048-move recovery floor,
-  per-pivot accounting and checked warm-start behavior remain in effect.
+- Reopen small cyclic berth groups around tight crane slots and shared
+  yard blocks. Vary early quay order and sailing choices on cold starts.
+- Reassign scarce crew coverage at stagnation while preserving the incumbent.
+
+### Changed
 
 - Charge each lot-sizing simplex pivot to the caller and its local budget
   with `lot-sizing-search`. Work accounting version 2 changes the meaning of
@@ -38,23 +52,23 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
   Time-only limits (`max_moves=None`) are not affected. An enumeration gain
   now replaces the working schedule only when there is none, so a warm start
   or a fallback schedule stays the working path.
-- Keep checked results in the optional lot-sizing example if the separate
-  HiGHS worker fails. Bound its reply and expose `reference_diagnostic`.
-
-- Add a bounded setup and joint quantity repair when ordinary lot sizing
-  construction has no witness. Preserve checked starts and the narrow
-  stagnation rule. See the optional independent start example in
-  `benchmarks/s3_controls/lot_warm_start.py`.
-- Reopen small cyclic berth groups around tight crane slots and shared
-  yard blocks. Vary early quay order and sailing choices on cold starts.
-- Reassign scarce crew coverage at stagnation while preserving the incumbent.
+- Skip infeasible setup paths when a production upper bound cannot cover a
+  demand prefix. Small-instance enumeration retains its dispatch threshold and
+  one-sixteenth limit on remaining time and work. These changes are active
+  when `lot-sizing-search` is enabled. The 2,048-move recovery floor,
+  per-pivot accounting and checked warm-start behavior remain in effect.
 - The quay start portfolio and the cyclic berth joint repair run only when
   their work fits in a small share of the remaining moves and time, and are
   capped at that share. At small and short budgets both models then give
   the 0.2.0 results; the gains at larger budgets stay.
 
-These feature-enabled searches can change fixed-work answers and traces.
-A completed heuristic search does not establish optimality or infeasibility.
+### Fixed
+
+- Keep checked results in the optional lot-sizing example if the separate
+  HiGHS worker fails. Bound its reply and expose `reference_diagnostic`.
+- The optional lot-sizing reference worker rejects overflowing JSON decimals
+  and shares a single two-second cleanup allowance between its process and
+  reply thread, bounded by the caller's remaining time.
 
 ## [0.2.0] - 2026-12-17
 
@@ -276,6 +290,7 @@ package is published on PyPI; the Rust crate is not published on crates.io.
 - `scheduling_craft.__version__` reports the PyPI version (`0.1.0a4`). The
   import check against the extension's Cargo version is unchanged.
 
+[0.3.0]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.3.0
 [0.2.0]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.2.0
 [0.1.1]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.1.1
 [0.1.0]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.1.0
