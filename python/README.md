@@ -19,6 +19,10 @@ and crew searches. From 0.3.0 on, lot sizing also counts each simplex pivot
 as work, so a fixed move cap stops at a different point than in 0.2.0.
 Time-only limits are not affected by that change.
 
+0.4.0 strengthens the quay, cyclic berth and lot-sizing searches and changes
+five models in default builds too, so fixed-work results can differ from
+0.3.0. See the changelog.
+
 
 ## Install
 
@@ -48,9 +52,10 @@ The two final loads are 15 and 15. `solve(p, limits=...)` constructs and improve
 
 ## Models
 
-The separate Python `scheduling_craft.shuttle` solver handles catalogue routes,
-passenger releases and reusable vehicles. The **cp** extra enables optional
-CP-SAT improvement.
+Since 0.4.0 the separate Python `scheduling_craft.shuttle` solver handles
+catalogue routes, passenger releases and reusable vehicles. The **cp** extra
+enables optional CP-SAT improvement. See the
+[guide](https://github.com/dietmarwo/scheduling-craft/blob/main/docs/shuttle.md).
 
 | Family | Models |
 |---|---|

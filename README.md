@@ -55,8 +55,9 @@ Development status: alpha. Each model supports the specific assumptions in its g
 
 ### Explicit optimization backends
 
-The Python [shuttle dispatch solver](docs/shuttle.md) handles catalogue routes,
-passenger releases and reusable vehicles. It can use the optional **cp** extra.
+The Python [shuttle dispatch solver](docs/shuttle.md), new in 0.4.0, handles
+catalogue routes, passenger releases and reusable vehicles. It can use the
+optional **cp** extra.
 
 Install the **mip** extra for these research entry points. Network models use the functions in their guides. They have no entry in the native CLI. Robust appointments also offers a native witness validator.
 
@@ -77,7 +78,7 @@ Prebuilt wheels on [PyPI](https://pypi.org/project/scheduling-craft/) cover CPyt
 python -m pip install scheduling-craft
 ```
 
-Pin the version (`scheduling-craft==0.3.0`) for reproducible runs; the API can still change before 1.0. To build from the repository root instead, use CPython 3.10 or newer, a C linker and recent stable Rust (tested with 1.90 and 1.97):
+Pin the version (`scheduling-craft==0.4.0`) for reproducible runs; the API can still change before 1.0. To build from the repository root instead, use CPython 3.10 or newer, a C linker and recent stable Rust (tested with 1.90 and 1.97):
 
 ```sh
 python -m pip install .
@@ -103,7 +104,7 @@ The two final loads are 15 and 15. For a single budget, call `solve(p, limits=..
 ## Search limits and status
 
 - `feasible` means the returned witness passed the full model checker. `no_incumbent` means the search has no witness. Neither status proves optimality or infeasibility. A finite neighborhood may finish before its time limit.
-- `Limits` defaults to one second, one million model-specific work units, seed 41 and one worker. A work unit can mean a search node, a trial move, a batch of columns or a construction attempt. The work cap can end a search early with `stop_reason == "work_limit"`. Pass `Limits(seconds=5, max_moves=None)` to remove the work cap. This requires finite, nonnegative seconds. The search can still finish early with `stop_reason == "completed"`. That reason says that the search ended on its own. It never claims an optimum. The Python `solve`, `improve` and `construct` functions reserve 10% of a time-only allowance, capped at 30 ms, for the final audit and result handling.
+- `Limits` defaults to one second, one million model-specific work units, seed 41 and one worker. A work unit can mean a search node, a trial move, a batch of columns or a construction attempt. The work cap can end a search early with `stop_reason == "work_limit"`. Pass `Limits(seconds=5, max_moves=None)` to remove the work cap. This requires finite, nonnegative seconds. The search can still finish early with `stop_reason == "completed"`. That reason says that the search ended on its own. It never claims an optimum. The Python `solve`, `improve` and `construct` functions reserve 10% of a time-only allowance, capped at 30 ms, for the final audit and result handling. With a work cap, which is the default, nothing is reserved: if the time limit ends the search first, the call returns a few milliseconds after it. Use `max_moves=None` when the time limit must hold.
 - The optional second worker runs an independent seed with the same work cap and shared time allowance. Python returns the better checked answer. Moves are summed. First feasibility is the earliest reported time, while seed, improvements and stop reason describe the selected worker. Deterministic methods can repeat work.
 - Pass a `sc.Cancellation()` object as `cancel=` and call its `cancel()` from another thread. Rust releases the GIL during search. Stopping is cooperative. Large validation, sorting, serialization and external backend calls can run past the requested time. Use a separate process and a safety margin for a hard deadline.
 - Counters use the native monotonic clock. Integer costs cross the common API as double precision, so keep exact comparisons below 2^53. A witness carries decisions only. An external application should always verify exported IDs, units and cost.

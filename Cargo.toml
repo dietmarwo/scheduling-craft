@@ -1,6 +1,6 @@
 [package]
 name = "scheduling-craft"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "Bounded native scheduling algorithms and independent schedule validators"
 license = "MIT"
