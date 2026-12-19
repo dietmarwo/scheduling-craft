@@ -7,8 +7,23 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 
 ## [Unreleased]
 
-- Add the Python catalogue-route shuttle solver and validator with passenger
-  release queues, vehicle reuse and optional CP-SAT optimization.
+## [0.4.0] - 2026-12-19
+
+A Python solver for fixed-route shuttle dispatch, and stronger searches for
+quay calls, cyclic berth and lot sizing. Five models also change in default
+builds, and results at a fixed work budget can differ from 0.3.0, so this is a
+minor release. Pin `scheduling-craft==0.3.0` to keep the earlier behaviour.
+
+### Added
+
+- `scheduling_craft.shuttle`: `solve` and `evaluate` for catalogue routes with
+  passenger release queues and vehicle reuse. It builds a timetable, searches
+  small instances exactly and can use CP-SAT through the optional `cp` extra.
+  The limit is cooperative, and `None` means that no timetable was found, not
+  that none exists. See [the guide](docs/shuttle.md).
+- Offline budget sweeps and independent worker portfolio benchmarks.
+
+### Changed
 
 - Keep the main quay search separate from alternative cold starts, recover
   from failed insertions and refine bounded groups on larger schedules.
@@ -28,18 +43,47 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
   retry while the budget allows. Fixed-work schedules, move counts and traces
   can therefore differ from 0.3.0 with and without features. Public solver
   worker counts and objective conventions are unchanged.
+
+### Fixed
+
+- A search result that fails the final check no longer discards a supplied
+  start: the checked start is returned. Without a start it stays an error.
 - A candidate that fails its check inside the scenario-assignment enumeration
   or the lot-sizing recovery beam is skipped. It no longer ends the solve and
   discards the schedule found so far.
-- Known weaknesses. On quay calls the new restarts can cost quality at short
-  limits: in review, worse than 0.3.0 at 0.2 s on some cases with 10 to 40
-  ships and at 1 s on cases with 16 and 60 ships, and better at 10 s on every
-  case tested up to 140 ships. The limit below which this happens grows with
-  the instance. One enlarged cyclic berth case with 12 vessels stays 0.4%
-  behind 0.2.0. Time-only calls follow speed-dependent paths, so two identical
-  time-only calls can differ; fixed-move runs are reproducible only when the
-  time limit is far from binding.
-- Add offline budget sweeps and independent worker portfolio benchmarks.
+
+### Results
+
+Review measurements on generated instances, one worker. They describe these
+instances and this host only.
+
+- **Against 0.3.0** on the 533 calls of the 0.3.0 review: no late, invalid or
+  lost result. Time-only calls: 14 better, 355 equal, 6 worse. Lot sizing at
+  100,000 moves: 3 better, 151 equal, none worse.
+- **Quay calls.** The enlarged case with 22 ships that was 1.0% and 2.8% behind
+  0.2.0 is now 16% ahead of both releases from one second on. At 10 seconds,
+  six cases with 100, 200 and 300 ships were all better than 0.3.0, by 0.02%
+  to 3.1%.
+- **Shuttle.** In review, more than 3,000 solver calls and about 53,000
+  altered schedules were compared with a separate evaluator and an exhaustive
+  search: no invalid result and no wrong cost.
+
+### Known weaknesses
+
+- On quay calls the new restarts can cost quality at short limits: worse than
+  0.3.0 at 0.2 s on some cases with 10 to 40 ships and at 1 s on cases with 16
+  and 60 ships. The limit below which this happens grows with the instance.
+- One enlarged cyclic berth case with 12 vessels stays 0.4% behind 0.2.0.
+- Time-only calls follow speed-dependent paths, so two identical time-only
+  calls can differ; fixed-move runs are reproducible only when the time limit
+  is far from binding.
+- The shuttle solver does not improve the boarding of its own trips, and
+  without CP-SAT it has no improvement phase above twelve passengers.
+- Limits of 60 and 300 seconds were measured by the patch author only.
+- With a work cap, which is the default, the Python functions reserve no time
+  for the final check. A call whose time limit ends the search returns a few
+  milliseconds late (up to 4.7 ms in review, in 0.3.0 as well). Pass
+  `max_moves=None` when the time limit must hold.
 
 ## [0.3.0] - 2026-12-18
 
@@ -344,6 +388,7 @@ package is published on PyPI; the Rust crate is not published on crates.io.
 - `scheduling_craft.__version__` reports the PyPI version (`0.1.0a4`). The
   import check against the extension's Cargo version is unchanged.
 
+[0.4.0]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.4.0
 [0.3.0]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.3.0
 [0.2.0]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.2.0
 [0.1.1]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.1.1

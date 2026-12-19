@@ -142,11 +142,17 @@ fn search<'a, P, S: Clone>(
     } else {
         solve(p, start, budget)?
     };
-    let value = new
+    let value = match new
         .as_ref()
         .map(|s| check(p, s).and_then(finite))
         .transpose()
-        .map_err(|e| format!("solver returned invalid solution: {e}"))?;
+    {
+        Ok(value) => value,
+        // An invalid result must not discard a checked start: keep the start.
+        // Without a start there is nothing to fall back to.
+        Err(_) if initial.is_some() => None,
+        Err(e) => return Err(format!("solver returned invalid solution: {e}")),
+    };
     let (answer, cost) = match (initial, value) {
         (Some(x), Some(y)) if (maximize && x > y) || (!maximize && x < y) => {
             (start.map(std::borrow::Cow::Borrowed), initial)
@@ -377,6 +383,52 @@ pub fn run_pair_json(
         }};
     }
     dispatch_model!(model, family)
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+
+    fn check(_: &(), s: &i64) -> Result<f64, String> {
+        if *s >= 0 {
+            Ok(*s as f64)
+        } else {
+            Err("negative".into())
+        }
+    }
+
+    fn invalid(_: &(), _: Option<&i64>, budget: &mut Budget) -> Result<Option<i64>, String> {
+        budget.tick();
+        Ok(Some(-1))
+    }
+
+    #[test]
+    fn an_invalid_result_keeps_a_checked_start() {
+        let start = 5;
+        let mut budget = Budget::new(1.0, 10, 41);
+        let out = search(
+            &(),
+            Some(&start),
+            Some(5.0),
+            &mut budget,
+            check,
+            invalid,
+            false,
+        )
+        .unwrap();
+        assert_eq!(out.status, "feasible");
+        assert_eq!(out.objective, Some(5.0));
+        assert_eq!(out.solution.as_deref(), Some(&5));
+    }
+
+    #[test]
+    fn an_invalid_result_without_a_start_is_an_error() {
+        let mut budget = Budget::new(1.0, 10, 41);
+        let error = search(&(), None, None, &mut budget, check, invalid, false)
+            .err()
+            .unwrap();
+        assert!(error.starts_with("solver returned invalid solution"));
+    }
 }
 
 #[cfg(test)]
