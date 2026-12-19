@@ -17,8 +17,25 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 - Add bounded restarts for two-machine load balancing and weighted
   completion when the exact subproblem does not fit. Explore small
   scenario assignments and trim excess common-commitment production.
-- Fixed-work schedules and traces can change. Public solver worker
-  counts and objective conventions are unchanged.
+- Default builds (no search features) also change: two-machine load balancing
+  (11-128 jobs, exact subset sum too large) and two-machine weighted
+  completion (16-64 jobs) run up to eight bounded restarts; scenario
+  assignment adds a small-instance enumeration; common commitment adds a final
+  dispatch trim; quay calls no longer stop after a failed construction but
+  retry while the budget allows. Fixed-work schedules, move counts and traces
+  can therefore differ from 0.3.0 with and without features. Public solver
+  worker counts and objective conventions are unchanged.
+- A candidate that fails its check inside the scenario-assignment enumeration
+  or the lot-sizing recovery beam is skipped. It no longer ends the solve and
+  discards the schedule found so far.
+- Known weaknesses. On quay calls the new restarts can cost quality at short
+  limits: in review, worse than 0.3.0 at 0.2 s on some cases with 10 to 40
+  ships and at 1 s on cases with 16 and 60 ships, and better at 10 s on every
+  case tested up to 140 ships. The limit below which this happens grows with
+  the instance. One enlarged cyclic berth case with 12 vessels stays 0.4%
+  behind 0.2.0. Time-only calls follow speed-dependent paths, so two identical
+  time-only calls can differ; fixed-move runs are reproducible only when the
+  time limit is far from binding.
 - Add offline budget sweeps and independent worker portfolio benchmarks.
 
 ## [0.3.0] - 2026-12-18

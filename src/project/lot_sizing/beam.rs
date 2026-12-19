@@ -117,7 +117,10 @@ fn beam(p: &Problem, budget: &mut Budget) -> Result<Solution, StartFailure> {
             );
             match result {
                 Ok(solution) if t + 1 == horizon => {
-                    let cost = check(p, &solution).map_err(|_| StartFailure::Numerical)?;
+                    // Never let a rejected alternative discard an earlier witness.
+                    let Ok(cost) = check(p, &solution) else {
+                        continue;
+                    };
                     if budget.construct_only() {
                         return Ok(solution);
                     }

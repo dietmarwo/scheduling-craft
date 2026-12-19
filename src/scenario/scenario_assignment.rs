@@ -536,7 +536,10 @@ fn improve_small(
                 assignment: assignment.clone(),
                 starts: starts.clone(),
             };
-            let checked = check(p, &candidate)?;
+            // Skip a candidate that fails the audit; the incumbent stays.
+            let Ok(checked) = check(p, &candidate) else {
+                continue;
+            };
             if checked < best.0 {
                 budget.record(checked);
                 *best = (checked, candidate);
