@@ -7,6 +7,9 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 
 ## [Unreleased]
 
+- Add the Python catalogue-route shuttle solver and validator with passenger
+  release queues, vehicle reuse and optional CP-SAT optimization.
+
 - Keep the main quay search separate from alternative cold starts, recover
   from failed insertions and refine bounded groups on larger schedules.
 - Enforce cyclic berth phase limits during yard assignment and revisit
