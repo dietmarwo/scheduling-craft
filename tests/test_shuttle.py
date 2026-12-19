@@ -1,5 +1,6 @@
 import copy
-from time import monotonic
+from time import monotonic, sleep
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -179,6 +180,58 @@ class ShuttleTest(unittest.TestCase):
             small.assert_called_once()
             optimize.assert_not_called()
 
+
+    def test_shifted_grid_runs_before_the_dispatch_model_uses_the_budget(self):
+        try:
+            from ortools.sat.python import cp_model
+        except ImportError:
+            self.skipTest("requires scheduling-craft[cp]")
+        self.assertIsNotNone(cp_model)
+        instance = dict(
+            fleet_size=2, capacity=4, wait_weight=1, ride_weight=1, last_departure=11,
+            arrivals=[dict(time=time, counts=[4]) for time in (1, 3, 5, 7, 9, 11)],
+            routes=[dict(stops=[0], ride_times=[1], duration=4)],
+        )
+
+        def exhausting_model(case, incumbent, deadline, seed):
+            while monotonic() < deadline:
+                sleep(0.005)
+            return incumbent
+
+        with (patch.object(shuttle, "_greedy", return_value=None),
+              patch.object(shuttle, "_reverse", return_value=None),
+              patch.object(shuttle, "_cp_search", side_effect=exhausting_model)):
+            result = shuttle.solve(instance, time_limit=0.5)
+        self.assertIsNotNone(result)
+        self.assertEqual(shuttle.evaluate(instance, result), 48)
+
+    def test_dispatch_model_stops_building_inside_its_release_reserve(self):
+        try:
+            from ortools.sat.python import cp_model
+        except ImportError:
+            self.skipTest("requires scheduling-craft[cp]")
+        models = []
+
+        class RecordedModel(cp_model.CpModel):
+            def __init__(self):
+                super().__init__()
+                models.append(self)
+
+        backend = SimpleNamespace(CpModel=RecordedModel, CpSolver=cp_model.CpSolver,
+                                  OPTIMAL=cp_model.OPTIMAL, FEASIBLE=cp_model.FEASIBLE)
+        instance = dict(
+            fleet_size=2, capacity=5, wait_weight=1, ride_weight=2, last_departure=12,
+            arrivals=[dict(time=0, counts=[11]), dict(time=4, counts=[4])],
+            routes=[dict(stops=[0], ride_times=[1], duration=4)],
+        )
+        case = shuttle._Case(instance)
+        # A frozen clock inside the extraction reserve: a large model built
+        # now could not be solved or released before the deadline.
+        with (patch.object(shuttle, "_cp_model", return_value=backend),
+              patch.object(shuttle, "monotonic", return_value=100.0)):
+            self.assertIsNone(shuttle._cp_search(case, None, 100.01, 0))
+        self.assertEqual(len(models), 1)
+        self.assertEqual(len(models[0].proto.variables), 0)
 
 if __name__ == "__main__":
     unittest.main()

@@ -614,6 +614,10 @@ def _cp_search(case, incumbent, deadline, seed):
     extras = [time for time in times if time not in required]
     room = min(len(extras), max_times - len(required))
     times = sorted(required.union(extras[i * len(extras) // room] for i in range(room)))
+    # Freeing an unfinished model also takes time, so building stops with the
+    # same reserve that extraction needs after a solve.
+    extraction_reserve = min(0.25, 0.05 + 0.000003 * len(times) * route_positions)
+    build_deadline = deadline - extraction_reserve
 
     release_times = {s: [time for time, _ in rows] for s, rows in case.releases.items()}
     prefix = {s: list(accumulate(count for _, count in rows)) for s, rows in case.releases.items()}
@@ -629,7 +633,7 @@ def _cp_search(case, incumbent, deadline, seed):
     objective = []
     dispatches = []
     for time in times:
-        if monotonic() >= deadline:
+        if monotonic() >= build_deadline:
             return incumbent
         if fixed_departures:
             rank = (time - first) // shortest
@@ -699,7 +703,7 @@ def _cp_search(case, incumbent, deadline, seed):
     for stop, rows in case.releases.items():
         queue = 0
         for batch, (_, count) in enumerate(rows):
-            if batch % 128 == 0 and monotonic() >= deadline:
+            if batch % 128 == 0 and monotonic() >= build_deadline:
                 return incumbent
             carry = (model.new_int_var(0, prefix[stop][batch], "")
                      if batch + 1 < len(rows) else 0)
@@ -709,14 +713,13 @@ def _cp_search(case, incumbent, deadline, seed):
     # before checking capacity, so a vehicle can depart on its return time.
     occupied = 0
     for index, (_, deltas) in enumerate(sorted(fleet_deltas.items())):
-        if index % 128 == 0 and monotonic() >= deadline:
+        if index % 128 == 0 and monotonic() >= build_deadline:
             return incumbent
         current = model.new_int_var(0, fleet, "")
         model.add(current == occupied + sum(deltas))
         occupied = current
     if incumbent is not None:
         model.minimize(sum(objective))
-    extraction_reserve = min(0.25, 0.05 + 0.000003 * len(times) * route_positions)
     remaining = deadline - monotonic() - extraction_reserve
     if remaining <= 0:
         return incumbent
@@ -784,11 +787,12 @@ def solve(instance: dict, time_limit: float = 1.0, seed: int = 0, *,
         return dict(trips=[], objective_value=0)
     if monotonic() >= deadline:
         return best
+    # A checked initial plan outranks these quick infeasibility screens.
     if not case.fleet or case.events[-1] > case.last or case.total.keys() - case.min_ride.keys():
-        return None
+        return best
     rounds, slack = divmod(case.last - case.events[0], min(case.min_duration.values()))
     if people > case.fleet * case.capacity * (rounds + 1):
-        return None
+        return best
     rng = Random(seed)
     configurations = [(0.3, 0.15, 0, 0), (0.05, 0.06, 0, 0),
                       (0.7, 0.06, 0, 0), (0.3, 0.3, 0, 0),
@@ -818,29 +822,28 @@ def solve(instance: dict, time_limit: float = 1.0, seed: int = 0, *,
         if best is None:
             raise
         return best
-    if best is None and monotonic() < deadline:
-        now = monotonic()
-        stop = min(deadline, now + max(0.4 * (deadline - now), 0.4))
-        best = _model_attempt(case, best, _wave_floor, stop, seed)
+    # Try both wave grids before the dispatch model. Each grid solves one small
+    # model per wave, while the dispatch model can use most of the budget.
+    for grid in (_wave_floor, _shifted_wave_floor) if slack else (_wave_floor,):
+        if best is None and monotonic() < deadline:
+            now = monotonic()
+            stop = min(deadline, now + max(0.4 * (deadline - now), 0.4))
+            best = _model_attempt(case, best, grid, stop, seed)
     if best is None and monotonic() < deadline:
         # Give the dispatch model an early attempt and leave time for
         # construction retries if it cannot provide a witness.
         now = monotonic()
         stop = min(deadline, now + max(0.6 * (deadline - now), 0.4))
         best = _model_attempt(case, best, _cp_search, best, stop, seed)
-        # Reserve time for the later grid only if a distinct grid exists.
-        stop = deadline - min(2.0, 0.25 * max(0, deadline - monotonic())) if slack else deadline
-        while best is None and monotonic() < stop:
-            candidate = _greedy(case, stop, rng.uniform(0.05, 1),
+        while best is None and monotonic() < deadline:
+            candidate = _greedy(case, deadline, rng.uniform(0.05, 1),
                                 rng.uniform(0.01, 0.5), rng.uniform(0, 0.7),
                                 rng.uniform(0.1, 0.8), rng)
             best = _checked_better(case, best, candidate)
-            if best is None and monotonic() < stop:
-                candidate = _reverse(case, stop, rng.uniform(0.35, 1.3),
+            if best is None and monotonic() < deadline:
+                candidate = _reverse(case, deadline, rng.uniform(0.35, 1.3),
                                      rng.uniform(0.3, 1), rng.uniform(0.1, 0.8), rng)
                 best = _checked_better(case, best, candidate)
-        if best is None and slack and monotonic() < deadline:
-            best = _model_attempt(case, best, _shifted_wave_floor, deadline, seed)
     if (monotonic() < deadline and
             (best is None or best["objective_value"] > case.ride * sum(
                 case.min_ride[stop] * count for stop, count in case.total.items()))):
