@@ -392,6 +392,160 @@ fn greedy(p: &Problem, eligible: &[Vec<usize>], attempt: usize, seed: u64) -> Ve
     assign
 }
 
+// Once single relocations stall, small instances can afford to vary the
+// assignment and the dispatch order independently for each scenario. The
+// facility schedule depends only on its subset of jobs, not the other sites.
+const SMALL_JOBS: usize = 8;
+
+#[derive(Clone, Copy)]
+struct LocalOrder {
+    finish: u64,
+    starts: [u64; SMALL_JOBS],
+}
+
+fn local_order(
+    p: &Problem,
+    scenario: &Scenario,
+    facility: usize,
+    mask: usize,
+    budget: &mut Budget,
+) -> Option<LocalOrder> {
+    let mut jobs: Vec<_> = (0..p.release_times.len())
+        .filter(|j| mask & (1 << j) != 0)
+        .collect();
+    let lower = jobs
+        .iter()
+        .map(|&j| p.release_times[j] + scenario.durations[facility][j])
+        .max()
+        .unwrap_or(0);
+    let mut events = Vec::with_capacity(jobs.len() * 2);
+    let mut best = None;
+    loop {
+        if !budget.tick() {
+            return None;
+        }
+        events.clear();
+        let mut order = LocalOrder {
+            finish: 0,
+            starts: [0; SMALL_JOBS],
+        };
+        for &j in &jobs {
+            let (start, finish) = schedule_job(p, scenario, facility, j, &mut events);
+            order.starts[j] = start;
+            order.finish = order.finish.max(finish);
+        }
+        // A scenario with zero mass still needs a feasible witness.
+        if scenario.probability == 0.0 || order.finish == lower {
+            return Some(order);
+        }
+        if best.is_none_or(|old: LocalOrder| order.finish < old.finish) {
+            best = Some(order);
+        }
+        // Lexicographic successor in the list of jobs at this facility.
+        let Some(i) = jobs.windows(2).rposition(|w| w[0] < w[1]) else {
+            return best;
+        };
+        let next = jobs.iter().rposition(|&j| j > jobs[i]).unwrap();
+        jobs.swap(i, next);
+        jobs[i + 1..].reverse();
+    }
+}
+
+fn improve_small(
+    p: &Problem,
+    eligible: &[Vec<usize>],
+    best: &mut (f64, Solution),
+    budget: &mut Budget,
+) -> Result<(), String> {
+    let n = eligible.len();
+    let sites = p.capacities.len();
+    if !(2..=SMALL_JOBS).contains(&n) || sites > 4 || p.scenarios.len() > 4 || budget.stopped() {
+        return Ok(());
+    }
+    let count = eligible.iter().map(Vec::len).product::<usize>();
+    if count > 1024 {
+        return Ok(());
+    }
+    let mut cached = vec![vec![vec![None; 1 << n]; sites]; p.scenarios.len()];
+    let mut assignment = vec![0; n];
+    let mut masks = vec![0; sites];
+    let mut starts = vec![vec![0; n]; p.scenarios.len()];
+    for mut code in 0..count {
+        if !budget.tick() {
+            break;
+        }
+        masks.fill(0);
+        for (j, choices) in eligible.iter().enumerate() {
+            let f = choices[code % choices.len()];
+            code /= choices.len();
+            assignment[j] = f;
+            masks[f] |= 1 << j;
+        }
+        // Lower bounds from individual jobs and the resource area at each
+        // site. Each assigned demand is at most its capacity. Validation
+        // bounds the sum of durations by u64::MAX, so these areas fit u128.
+        let lower: f64 = p
+            .scenarios
+            .iter()
+            .map(|s| {
+                let mut finish = 0;
+                let mut area = [0_u128; 4];
+                for (j, &f) in assignment.iter().enumerate() {
+                    let duration = s.durations[f][j];
+                    finish = finish.max(p.release_times[j] + duration);
+                    area[f] += u128::from(duration) * u128::from(p.demands[f][j]);
+                }
+                for (work, &capacity) in area.iter().zip(&p.capacities) {
+                    let periods = work.div_ceil(u128::from(capacity.max(1)));
+                    finish = finish.max(periods as u64);
+                }
+                s.probability * finish as f64
+            })
+            .sum();
+        if lower >= best.0 {
+            continue;
+        }
+        let mut value = 0.0;
+        for (k, s) in p.scenarios.iter().enumerate() {
+            let mut finish = 0;
+            for (f, &mask) in masks.iter().enumerate() {
+                if mask == 0 {
+                    continue;
+                }
+                let slot = &mut cached[k][f][mask];
+                if slot.is_none() {
+                    *slot = local_order(p, s, f, mask, budget);
+                }
+                let Some(order) = slot else {
+                    return Ok(());
+                };
+                finish = finish.max(order.finish);
+                for (j, &assigned) in assignment.iter().enumerate() {
+                    if f == assigned {
+                        starts[k][j] = order.starts[j];
+                    }
+                }
+            }
+            value += s.probability * finish as f64;
+            if value >= best.0 {
+                break;
+            }
+        }
+        if value < best.0 {
+            let candidate = Solution {
+                assignment: assignment.clone(),
+                starts: starts.clone(),
+            };
+            let checked = check(p, &candidate)?;
+            if checked < best.0 {
+                budget.record(checked);
+                *best = (checked, candidate);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn solve(
     p: &Problem,
     start: Option<&Solution>,
@@ -462,12 +616,65 @@ pub fn solve(
             }
         }
     }
+    if !budget.construct_only() {
+        if let Some(current) = &mut best {
+            improve_small(p, &eligible, current, budget)?;
+        }
+    }
     Ok(best.map(|(_, s)| s))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_mass_scenario_uses_one_local_order() {
+        let p = Problem {
+            capacities: vec![1],
+            demands: vec![vec![1; 8]],
+            release_times: vec![0; 8],
+            scenarios: vec![0.0, 1.0]
+                .into_iter()
+                .map(|probability| Scenario {
+                    probability,
+                    durations: vec![vec![2; 8]],
+                })
+                .collect(),
+        };
+        let mut budget = Budget::new(1., 1, 0);
+        let order = local_order(&p, &p.scenarios[0], 0, 255, &mut budget).unwrap();
+        assert_eq!(order.finish, 16);
+        assert_eq!(budget.moves(), 1);
+    }
+
+    #[test]
+    fn small_search_uses_different_orders_for_a_shared_assignment() {
+        let p = Problem {
+            capacities: vec![4, 5],
+            demands: vec![vec![2, 4, 2, 2, 3], vec![3, 2, 4, 1, 4]],
+            release_times: vec![2, 0, 7, 6, 5],
+            scenarios: vec![
+                Scenario {
+                    probability: 0.3,
+                    durations: vec![vec![8, 10, 4, 3, 6], vec![3, 7, 2, 6, 4]],
+                },
+                Scenario {
+                    probability: 0.7,
+                    durations: vec![vec![7, 9, 8, 3, 6], vec![2, 7, 1, 3, 6]],
+                },
+            ],
+        };
+        let solution = solve(&p, None, &mut Budget::new(2., 10000, 41))
+            .unwrap()
+            .unwrap();
+        let cost = check(&p, &solution).unwrap();
+        assert!((cost - 11.3).abs() < 1e-8);
+        let mut budget = Budget::new(2., 1, 41);
+        let preserved = solve(&p, Some(&solution), &mut budget).unwrap().unwrap();
+        assert!(check(&p, &preserved).unwrap() <= cost);
+        assert_eq!(budget.moves(), 1);
+    }
 
     #[test]
     fn scenario_conflicts_use_one_assignment() {

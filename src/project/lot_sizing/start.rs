@@ -302,25 +302,30 @@ pub(super) fn earliest_deficit(p: &Problem, route: &Solution) -> Option<Deficit>
     None
 }
 
-type PathKey = Vec<Vec<Vec<usize>>>;
+pub(super) type PathKey = Vec<Vec<Vec<usize>>>;
 
 fn path_key(route: &Solution) -> PathKey {
-    route
-        .machines
-        .iter()
-        .map(|schedule| {
-            let mut state = schedule.initial_item;
-            let mut machine = vec![vec![state]];
-            machine.extend(schedule.periods.iter().map(|lots| {
-                lots.iter()
-                    .filter_map(|lot| {
-                        (std::mem::replace(&mut state, lot.item) != lot.item).then_some(lot.item)
-                    })
-                    .collect()
-            }));
-            machine
-        })
-        .collect()
+    bounded_path_key(route, usize::MAX).unwrap()
+}
+
+pub(super) fn bounded_path_key(route: &Solution, mut entries: usize) -> Option<PathKey> {
+    let mut key = Vec::with_capacity(route.machines.len());
+    for schedule in &route.machines {
+        let mut state = schedule.initial_item;
+        let mut machine = vec![vec![state]];
+        for lots in &schedule.periods {
+            let mut visits = Vec::new();
+            for lot in lots {
+                entries = entries.checked_sub(1)?;
+                if std::mem::replace(&mut state, lot.item) != lot.item {
+                    visits.push(lot.item);
+                }
+            }
+            machine.push(visits);
+        }
+        key.push(machine);
+    }
+    Some(key)
 }
 
 fn checked_path(

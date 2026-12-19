@@ -369,33 +369,7 @@ impl<'a> Commitment<'a> {
                     if raise <= TOL {
                         continue;
                     }
-                    let u = &units[i];
-                    power[i][t] += raise;
-                    delivered[t] += raise;
-                    // A rise requires enough power at earlier and later periods
-                    // to support it on both edges of the ramp profile.
-                    for j in (0..t).rev() {
-                        if !on[i][j] {
-                            break;
-                        }
-                        let extra = power[i][j + 1] - u.ramp_up - power[i][j];
-                        if extra <= TOL {
-                            break;
-                        }
-                        power[i][j] += extra;
-                        delivered[j] += extra;
-                    }
-                    for (j, total) in delivered.iter_mut().enumerate().take(periods).skip(t + 1) {
-                        if !on[i][j] {
-                            break;
-                        }
-                        let extra = power[i][j - 1] - u.ramp_down - power[i][j];
-                        if extra <= TOL {
-                            break;
-                        }
-                        power[i][j] += extra;
-                        *total += extra;
-                    }
+                    shift_profile(&units[i], &on[i], &mut power[i], &mut delivered, t, raise);
                 }
             }
             production.push(power);
@@ -408,6 +382,171 @@ impl<'a> Commitment<'a> {
                 self.problem.scenarios.len()
             ],
         })
+    }
+
+    fn refine_dispatch(
+        &self,
+        best: &mut Solution,
+        value: &mut f64,
+        budget: &mut Budget,
+        profiles: &[UnitProfiles],
+    ) {
+        let units = &self.problem.units;
+        // A trial copies the scenario dispatch and audits a replacement
+        // against the complete schedule. Keep these operations small.
+        let entries = units
+            .len()
+            .saturating_mul(self.max_demand.len())
+            .saturating_mul(self.problem.scenarios.len());
+        if entries > 16_384 {
+            return;
+        }
+        // Revisit accepted shifts once. Each trial can touch a complete
+        // scenario, so bound candidate work independently of the caller cap.
+        let mut trials = 0;
+        for _ in 0..2 {
+            let before = *value;
+            for (scenario_index, scenario) in self.problem.scenarios.iter().enumerate() {
+                if budget.stopped() {
+                    return;
+                }
+                if scenario.probability == 0.0 {
+                    continue;
+                }
+                let mut delivered = vec![0.0; self.max_demand.len()];
+                for row in &best.production[scenario_index] {
+                    for (total, power) in delivered.iter_mut().zip(row) {
+                        *total += power;
+                    }
+                }
+                for (t, &demand) in scenario.demand.iter().enumerate() {
+                    if budget.stopped() {
+                        return;
+                    }
+                    for &i in self.merit.iter().rev() {
+                        let current = &best.production[scenario_index];
+                        let reduce =
+                            (delivered[t] - demand).min(current[i][t] - profiles[i].minimum[t]);
+                        if reduce <= TOL || units[i].variable_cost <= 0.0 {
+                            continue;
+                        }
+                        if trials == 128 || !budget.tick() {
+                            return;
+                        }
+                        trials += 1;
+                        let mut power = current.clone();
+                        let mut supply = delivered.clone();
+                        shift_profile(
+                            &units[i],
+                            &best.on[i],
+                            &mut power[i],
+                            &mut supply,
+                            t,
+                            -reduce,
+                        );
+                        for &j in &self.period_orders[scenario_index] {
+                            if budget.interrupted() {
+                                return;
+                            }
+                            for &k in &self.merit {
+                                let deficit = scenario.demand[j] - supply[j];
+                                if deficit <= TOL {
+                                    break;
+                                }
+                                if k == i {
+                                    continue;
+                                }
+                                let raise = (profiles[k].maximum[j] - power[k][j]).min(deficit);
+                                if raise > TOL {
+                                    shift_profile(
+                                        &units[k],
+                                        &best.on[k],
+                                        &mut power[k],
+                                        &mut supply,
+                                        j,
+                                        raise,
+                                    );
+                                }
+                            }
+                        }
+                        if supply
+                            .iter()
+                            .zip(&scenario.demand)
+                            .any(|(x, d)| *x < d - TOL)
+                        {
+                            continue;
+                        }
+                        let delta = units
+                            .iter()
+                            .zip(current.iter().zip(&power))
+                            .map(|(unit, (old, new))| {
+                                unit.variable_cost
+                                    * old.iter().zip(new).map(|(a, b)| b - a).sum::<f64>()
+                            })
+                            .sum::<f64>();
+                        if scenario.probability * delta >= -TOL || budget.interrupted() {
+                            continue;
+                        }
+                        // Preserve the checked incumbent unless the whole
+                        // replacement passes the original objective audit.
+                        let saved = std::mem::replace(&mut best.production[scenario_index], power);
+                        if let Ok(cost) = check(self.problem, best) {
+                            if cost + TOL < *value {
+                                *value = cost;
+                                budget.record(cost);
+                                delivered = supply;
+                                continue;
+                            }
+                        }
+                        best.production[scenario_index] = saved;
+                    }
+                }
+            }
+            if *value == before {
+                break;
+            }
+        }
+    }
+}
+
+// Project a signed change through the tight ramp edges on either side.
+// A rise raises its neighbors as needed. A drop lowers its neighbors.
+fn shift_profile(
+    unit: &Unit,
+    on: &[bool],
+    power: &mut [f64],
+    delivered: &mut [f64],
+    t: usize,
+    delta: f64,
+) {
+    let (before, after) = if delta > 0.0 {
+        (unit.ramp_up, unit.ramp_down)
+    } else {
+        (-unit.ramp_down, -unit.ramp_up)
+    };
+    power[t] += delta;
+    delivered[t] += delta;
+    for j in (0..t).rev() {
+        if !on[j] {
+            break;
+        }
+        let adjustment = power[j + 1] - before - power[j];
+        if (delta > 0.0 && adjustment <= TOL) || (delta < 0.0 && adjustment >= -TOL) {
+            break;
+        }
+        power[j] += adjustment;
+        delivered[j] += adjustment;
+    }
+    for j in t + 1..power.len() {
+        if !on[j] {
+            break;
+        }
+        let adjustment = power[j - 1] - after - power[j];
+        if (delta > 0.0 && adjustment <= TOL) || (delta < 0.0 && adjustment >= -TOL) {
+            break;
+        }
+        power[j] += adjustment;
+        delivered[j] += adjustment;
     }
 }
 
@@ -507,6 +646,9 @@ pub fn solve(
             }
         }
     }
+    if let Some(profiles) = profiles {
+        model.refine_dispatch(&mut best, &mut value, budget, &profiles);
+    }
     Ok(Some(best))
 }
 
@@ -583,6 +725,46 @@ mod tests {
         reordered_s.production.reverse();
         reordered_s.capacity.reverse();
         assert!((check(&reordered, &reordered_s).unwrap() - expected).abs() < TOL);
+    }
+
+    #[test]
+    fn dispatch_refinement_reduces_overproduction_without_losing_the_incumbent() {
+        let mut p = problem();
+        let mut flexible = p.units[0].clone();
+        flexible.variable_cost = 3.0;
+        flexible.min_power = 0.0;
+        flexible.startup_ramp = 10.0;
+        flexible.ramp_up = 10.0;
+        p.units[0].min_power = 0.0;
+        p.units[0].startup_ramp = 10.0;
+        p.units.push(flexible);
+        p.scenarios = vec![Scenario {
+            probability: 1.0,
+            demand: vec![2.0, 10.0],
+            reserve: vec![0.0, 0.0],
+        }];
+        let model = Commitment::new(&p);
+        let on = vec![vec![true, true]; 2];
+        let profiles = model.profiles(&on).unwrap();
+        let mut budget = Budget::new(3.0, 100, 41);
+        let mut incumbent = model.dispatch(&on, &budget, false, &profiles).unwrap();
+        let mut value = check(&p, &incumbent).unwrap();
+        assert_eq!(value, 62.0);
+
+        let mut exhausted = Budget::new(3.0, 0, 41);
+        model.refine_dispatch(&mut incumbent, &mut value, &mut exhausted, &profiles);
+        assert_eq!(value, 62.0);
+        assert_eq!(incumbent.production[0][0], vec![7.0, 10.0]);
+
+        budget.record(value);
+        model.refine_dispatch(&mut incumbent, &mut value, &mut budget, &profiles);
+        assert_eq!(value, 57.0);
+        assert_eq!(check(&p, &incumbent).unwrap(), value);
+        assert_eq!(
+            incumbent.production[0],
+            vec![vec![2.0, 5.0], vec![0.0, 5.0]]
+        );
+        assert_eq!(budget.improvements(), 1);
     }
 
     #[test]

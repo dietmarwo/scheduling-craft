@@ -7,6 +7,20 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 
 ## [Unreleased]
 
+- Keep the main quay search separate from alternative cold starts, recover
+  from failed insertions and refine bounded groups on larger schedules.
+- Enforce cyclic berth phase limits during yard assignment and revisit
+  an earlier berth centre when the coupled repair changes it.
+- Reuse quantity results for identical lot-sizing setup paths within a
+  solve. Compare several checked final paths in the recovery beam. The
+  optional beam now has up to one quarter of remaining work and time.
+- Add bounded restarts for two-machine load balancing and weighted
+  completion when the exact subproblem does not fit. Explore small
+  scenario assignments and trim excess common-commitment production.
+- Fixed-work schedules and traces can change. Public solver worker
+  counts and objective conventions are unchanged.
+- Add offline budget sweeps and independent worker portfolio benchmarks.
+
 ## [0.3.0] - 2026-12-18
 
 Recovery and repair steps for the lot-sizing, cyclic berth, quay and crew

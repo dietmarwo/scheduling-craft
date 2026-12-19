@@ -38,6 +38,68 @@ const MAX_CONSTRAINTS: usize = 768;
 const PATH_NODES: usize = 4096;
 // Bound enumeration by the same fraction of remaining time and work.
 const PATH_SHARE: u64 = 16;
+const CACHED_PATHS: usize = 16;
+
+type QuantityResult = Result<Solution, StartFailure>;
+
+/// Reuse the exact quantity optimum for a previously solved canonical setup
+/// path. Only LP results for this solve's unchanged problem can enter the cache.
+pub(super) struct QuantityCache<'a> {
+    problem: &'a Problem,
+    entries: std::collections::VecDeque<(start::PathKey, QuantityResult)>,
+}
+
+impl<'a> QuantityCache<'a> {
+    pub(super) fn new(problem: &'a Problem) -> Self {
+        Self {
+            problem,
+            entries: std::collections::VecDeque::new(),
+        }
+    }
+
+    pub(super) fn solve(&mut self, path: &Solution, budget: &mut Budget) -> QuantityResult {
+        let p = self.problem;
+        let horizon = p.demands[0].len();
+        if !model_fits(p, horizon) || budget.stopped() {
+            return quantities(p, path, budget);
+        }
+        let Some(key) = start::bounded_path_key(path, MAX_VARIABLES) else {
+            return quantities(p, path, budget);
+        };
+        if let Some(index) = self.entries.iter().position(|(stored, _)| *stored == key) {
+            if !budget.tick() {
+                return Err(StartFailure::limit(budget).unwrap_or(StartFailure::Interrupted));
+            }
+            let entry = self.entries.remove(index).unwrap();
+            let outcome = entry.1.clone();
+            self.entries.push_back(entry);
+            budget.decision(32, index as u64, 0);
+            budget.decision(
+                23,
+                outcome.as_ref().err().map_or(0, |reason| *reason as u64),
+                0,
+            );
+            return outcome;
+        }
+        let result = quantities(p, path, budget);
+        if matches!(
+            result,
+            Ok(_) | Err(StartFailure::QuantityInfeasible | StartFailure::SetupPathsExhausted)
+        ) {
+            if self.entries.len() == CACHED_PATHS {
+                self.entries.pop_front();
+            }
+            self.entries.push_back((key, result.clone()));
+        }
+        result
+    }
+}
+
+fn model_fits(p: &Problem, horizon: usize) -> bool {
+    let n = p.demands.len();
+    let machine_periods = p.machines.len() * horizon;
+    2 * n * horizon + n + machine_periods <= MAX_CONSTRAINTS && machine_periods <= MAX_VARIABLES
+}
 
 pub(super) fn quantities(
     p: &Problem,
@@ -65,7 +127,7 @@ fn solve_quantities(
     let n = p.demands.len();
     let demands = prefix_demands.unwrap_or(&p.demands);
     let machine_periods = p.machines.len() * horizon;
-    if 2 * n * horizon + n + machine_periods > MAX_CONSTRAINTS || machine_periods > MAX_VARIABLES {
+    if !model_fits(p, horizon) {
         return Err(StartFailure::SizeGuard);
     }
 
@@ -93,7 +155,17 @@ fn solve_quantities(
             let mut time_left = period.capacity;
             let mut coefficients = Vec::new();
             let mut period_visits = Vec::new();
-            for item in std::iter::once(state).chain(lots.iter().map(|lot| lot.item)) {
+            for (offset, item) in std::iter::once(state)
+                .chain(lots.iter().map(|lot| lot.item))
+                .enumerate()
+            {
+                // Repeated entries compress to one variable. A long warm path
+                // can therefore require many visits before the next LP pivot.
+                if offset > 0 && offset.is_multiple_of(256) {
+                    if let Some(reason) = StartFailure::limit(budget) {
+                        return Err(reason);
+                    }
+                }
                 if period_visits
                     .last()
                     .is_some_and(|lot: &Lot| lot.item == item)
@@ -182,7 +254,7 @@ fn solve_quantities(
     if constraints.len() > MAX_CONSTRAINTS {
         return Err(StartFailure::SizeGuard);
     }
-    let quantities = linear::maximize(constraints, &objective, budget)?;
+    let quantities = linear::solve(constraints, &objective, prefix_demands.is_none(), budget)?;
     for (lot, quantity) in route
         .machines
         .iter_mut()

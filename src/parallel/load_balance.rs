@@ -343,7 +343,7 @@ fn perturb(p: &Problem, rows: &mut [Vec<usize>], loads: &mut [u64], state: &mut 
     let mut selected = Vec::new();
     let first = random(state) as usize % rows.len();
     selected.push(first);
-    for offset in 1..=2 {
+    for offset in 1..rows.len().min(3) {
         let mut machine = random(state) as usize % (rows.len() - offset);
         selected.sort_unstable();
         for &used in &selected {
@@ -554,11 +554,19 @@ pub fn solve(
     let mut state = budget.seed();
     let mut rows = best.solution.assignment.clone();
     let mut machine_loads = loads(p, &best.solution)?;
-    for round in 0..=64 {
+    let rounds = match p.machines {
+        2 if units / 2 > MAX_SUBSET_TARGET as u64 && (11..=128).contains(&order.len()) => 9,
+        2 => 1,
+        _ => 65,
+    };
+    for round in 0..rounds {
         if budget.stopped() || best.score == bound {
             break;
         }
         if round > 0 {
+            if p.machines == 2 && !budget.tick() {
+                break;
+            }
             rows.clone_from_slice(&best.solution.assignment);
             machine_loads = loads(p, &best.solution)?;
             perturb(p, &mut rows, &mut machine_loads, &mut state);
@@ -599,9 +607,6 @@ pub fn solve(
             if !improved || best.score == bound || budget.stopped() {
                 break;
             }
-        }
-        if p.machines == 2 {
-            break;
         }
     }
     Ok(Some(best.solution))
