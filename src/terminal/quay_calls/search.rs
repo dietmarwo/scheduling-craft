@@ -1,6 +1,5 @@
 use super::{
-    add_route, check, finish_cost, handling, random, Budget, Call, Occupation, Problem, Route,
-    Solution, Visit,
+    check, finish_cost, handling, random, Budget, Call, Occupation, Problem, Route, Solution, Visit,
 };
 
 #[path = "linear.rs"]
@@ -11,12 +10,13 @@ mod polish;
 
 const GEOMETRY_EPS: f64 = 2e-9;
 const VALUE_EPS: f64 = 1e-7;
-const MAX_VISITS: usize = 40;
-/// The cold-start portfolio runs only when this much work fits in
-/// `1/PORTFOLIO_SHARE` of the remaining moves and time.
-pub(super) const PORTFOLIO_WORK: u64 = 4096;
-pub(super) const PORTFOLIO_SHARE: u64 = 8;
-const MAX_COLUMNS: usize = 230;
+const MAX_VISITS: usize = 48;
+const ORIGINAL_DENSE_VISITS: usize = 40;
+const EXTENDED_DENSE_NODES: u64 = 16_384;
+const MAX_COLUMNS: usize = 300;
+const MAX_REPAIR_CALLS: usize = 24;
+const MAX_REPAIR_FIXED: usize = 192;
+const LARGE_REPAIR_ATTEMPTS: usize = 12;
 const MAX_DEPTH: usize = 180;
 const TABLEAU_MEMORY_LIMIT: usize = 32 * 1024 * 1024;
 
@@ -343,11 +343,9 @@ impl Model {
                     ]
                 })
                 .collect();
+            let fixed = rectangles.partition_point(|rectangle| rectangle.fixed);
             for (i, a) in rectangles.iter().enumerate() {
-                for (j, b) in rectangles.iter().enumerate().skip(i + 1) {
-                    if a.fixed && b.fixed {
-                        continue;
-                    }
+                for (j, b) in rectangles.iter().enumerate().skip((i + 1).max(fixed)) {
                     let [ax, ar, at, ae] = coordinates[i];
                     let [bx, br, bt, be] = coordinates[j];
                     let gaps = [ar - bx, br - ax, ae - bt, be - at];
@@ -540,8 +538,8 @@ impl Model {
         incumbent: &mut Option<(f64, Solution)>,
         budget: &mut Budget,
         node_limit: u64,
+        record: bool,
     ) {
-        let record = node_limit == u64::MAX;
         let stop = budget.moves().saturating_add(node_limit);
         let depth_limit = MAX_DEPTH.min(TABLEAU_MEMORY_LIMIT / root.memory_at_depth(MAX_DEPTH));
         let branches = self.branches(problem, &root, incumbent, budget, record);
@@ -573,6 +571,7 @@ fn improve_relaxation(
     incumbent: &mut Option<(f64, Solution)>,
     budget: &mut Budget,
     node_limit: u64,
+    record: bool,
 ) {
     if !budget.tick() {
         return;
@@ -583,12 +582,109 @@ fn improve_relaxation(
         return;
     };
     if let Some(tableau) = Tableau::new(std::mem::take(&mut model.rows), &model.columns, budget) {
-        model.visit(problem, tableau, incumbent, budget, node_limit);
+        model.visit(problem, tableau, incumbent, budget, node_limit, record);
     }
 }
 
 #[path = "neighborhood.rs"]
 mod neighborhood;
+
+fn repair_problem(
+    problem: &Problem,
+    solution: &Solution,
+    selected: &[usize],
+    budget: &Budget,
+) -> Option<Problem> {
+    use std::collections::BTreeMap;
+
+    if selected
+        .iter()
+        .map(|&i| problem.ships[i].calls.len())
+        .sum::<usize>()
+        > MAX_REPAIR_CALLS
+    {
+        return None;
+    }
+    let mut active = BTreeMap::<usize, (f64, usize)>::new();
+    for &i in selected {
+        for call in &problem.ships[i].calls {
+            let (earliest, _) = active.entry(call.port).or_insert((call.earliest, 0));
+            *earliest = earliest.min(call.earliest);
+        }
+    }
+    let mut ports = Vec::with_capacity(active.len());
+    let mut blockers = 0;
+    for (&original, (earliest, local)) in &mut active {
+        *local = ports.len();
+        let mut fixed = Vec::new();
+        for (i, &occupation) in problem.ports[original].fixed.iter().enumerate() {
+            if i.is_multiple_of(32) && budget.interrupted() {
+                return None;
+            }
+            if occupation.end() > *earliest {
+                blockers += 1;
+                if blockers > MAX_REPAIR_FIXED {
+                    return None;
+                }
+                fixed.push(occupation);
+            }
+        }
+        ports.push(super::Port {
+            length: problem.ports[original].length,
+            fixed,
+        });
+    }
+    for (i, (ship, route)) in problem.ships.iter().zip(&solution.routes).enumerate() {
+        if i.is_multiple_of(32) && budget.interrupted() {
+            return None;
+        }
+        if selected.contains(&i) {
+            continue;
+        }
+        for (j, (&call, visit)) in ship.calls.iter().zip(&route.visits).enumerate() {
+            if j != 0 && j.is_multiple_of(32) && budget.interrupted() {
+                return None;
+            }
+            let Some(&(earliest, local)) = active.get(&call.port) else {
+                continue;
+            };
+            let occupation = Occupation {
+                position: visit.position,
+                length: ship.length,
+                start: visit.start,
+                duration: handling(problem, call, visit.position),
+            };
+            if occupation.end() > earliest {
+                blockers += 1;
+                if blockers > MAX_REPAIR_FIXED {
+                    return None;
+                }
+                ports[local].fixed.push(occupation);
+            }
+        }
+    }
+    for port in &mut ports {
+        port.fixed.sort_by(|a, b| a.start.total_cmp(&b.start));
+    }
+    Some(Problem {
+        ports,
+        ships: selected
+            .iter()
+            .map(|&i| {
+                let mut ship = problem.ships[i].clone();
+                for call in &mut ship.calls {
+                    call.port = active[&call.port].1;
+                }
+                ship
+            })
+            .collect(),
+        position_factor: problem.position_factor,
+        waiting_weight: problem.waiting_weight,
+        handling_weight: problem.handling_weight,
+        delay_weight: problem.delay_weight,
+        late_weight: problem.late_weight,
+    })
+}
 
 fn repair(
     problem: &Problem,
@@ -599,39 +695,8 @@ fn repair(
     let Some((best, solution)) = incumbent.as_ref() else {
         return;
     };
-    let mut occupancy: Vec<_> = problem
-        .ports
-        .iter()
-        .map(|p| {
-            let mut fixed = p.fixed.clone();
-            fixed.sort_by(|a, b| a.start.total_cmp(&b.start));
-            fixed
-        })
-        .collect();
-    for i in (0..problem.ships.len()).filter(|i| !selected.contains(i)) {
-        add_route(
-            problem,
-            &problem.ships[i],
-            &solution.routes[i],
-            &mut occupancy,
-        );
-    }
-    let subproblem = Problem {
-        ports: problem
-            .ports
-            .iter()
-            .zip(occupancy)
-            .map(|(p, fixed)| super::Port {
-                length: p.length,
-                fixed,
-            })
-            .collect(),
-        ships: selected.iter().map(|&i| problem.ships[i].clone()).collect(),
-        position_factor: problem.position_factor,
-        waiting_weight: problem.waiting_weight,
-        handling_weight: problem.handling_weight,
-        delay_weight: problem.delay_weight,
-        late_weight: problem.late_weight,
+    let Some(subproblem) = repair_problem(problem, solution, selected, budget) else {
+        return;
     };
     let initial = Solution {
         routes: selected
@@ -643,7 +708,7 @@ fn repair(
         return;
     };
     let mut local = Some((initial_cost, initial));
-    improve_relaxation(&subproblem, &mut local, budget, 1_024);
+    improve_relaxation(&subproblem, &mut local, budget, 1_024, false);
     let Some((score, better)) = local else {
         return;
     };
@@ -676,8 +741,13 @@ fn improve_neighborhoods(
         let Some((_, solution)) = incumbent.as_ref() else {
             break;
         };
-        let mut order: Vec<_> = (0..n).collect();
-        let anchor = if attempt % 3 == 0 {
+        let mut order: Vec<_> = (0..n)
+            .filter(|&i| problem.ships[i].calls.len() <= MAX_REPAIR_CALLS)
+            .collect();
+        if order.is_empty() {
+            break;
+        }
+        let anchor = if attempt.is_multiple_of(3) {
             order
                 .iter()
                 .copied()
@@ -696,7 +766,7 @@ fn improve_neighborhoods(
                 })
                 .unwrap()
         } else {
-            attempt % n
+            order[attempt % order.len()]
         };
         order.sort_by_cached_key(|&i| {
             let mut separation = f64::INFINITY;
@@ -718,10 +788,44 @@ fn improve_neighborhoods(
             let noise = random(&mut state) % (1 + 8 * (attempt / n) as u64);
             (i != anchor, (separation as u64).saturating_add(noise))
         });
-        let width = if attempt < n { 3 } else { 4 };
-        let selected = &order[..width];
-        repair(problem, incumbent, budget, selected);
+        let width = (n - 1).min(if attempt < n { 3 } else { 4 });
+        let mut remaining = MAX_REPAIR_CALLS;
+        let selected: Vec<_> = order
+            .into_iter()
+            .filter(|&i| {
+                let calls = problem.ships[i].calls.len();
+                if calls > remaining {
+                    return false;
+                }
+                remaining -= calls;
+                true
+            })
+            .take(width)
+            .collect();
+        repair(problem, incumbent, budget, &selected);
     }
+}
+
+fn dense_eligible(problem: &Problem, calls: usize) -> bool {
+    let fixed = problem
+        .ports
+        .iter()
+        .map(|port| port.fixed.len())
+        .sum::<usize>();
+    let columns_per_call = 2
+        + usize::from(problem.position_factor > 0.)
+        + usize::from(problem.delay_weight > 0.)
+        + usize::from(problem.late_weight > 0.);
+    let speeds = problem
+        .ships
+        .iter()
+        .flat_map(|ship| &ship.sailing)
+        .map(|leg| leg.len() - 1)
+        .sum::<usize>();
+    calls <= MAX_VISITS
+        && calls + fixed <= 2 * MAX_VISITS
+        && problem.ports.len() <= 2 * MAX_VISITS
+        && calls * columns_per_call + speeds <= MAX_COLUMNS
 }
 
 pub(super) fn polish_start(
@@ -729,10 +833,12 @@ pub(super) fn polish_start(
     candidate: (f64, Solution),
     budget: &mut Budget,
 ) -> (f64, Solution) {
-    let calls = problem.ships.iter().map(|s| s.calls.len()).sum::<usize>();
-    let fixed = problem.ports.iter().map(|p| p.fixed.len()).sum::<usize>();
-    if calls > MAX_VISITS || calls + fixed > 2 * MAX_VISITS || problem.ports.len() > 2 * MAX_VISITS
-    {
+    let calls = problem
+        .ships
+        .iter()
+        .map(|ship| ship.calls.len())
+        .sum::<usize>();
+    if !dense_eligible(problem, calls) {
         return candidate;
     }
     let mut local = Some(candidate);
@@ -743,37 +849,36 @@ pub(super) fn polish_start(
     local.unwrap()
 }
 
-/// Dispatch a bounded search for instances small enough for a dense relaxation.
+/// Use a dense relaxation when it fits, or improve a bounded number of small
+/// neighborhoods with the other vessels fixed.
 pub(super) fn improve(
     problem: &Problem,
     incumbent: &mut Option<(f64, Solution)>,
     budget: &mut Budget,
 ) {
-    let calls = problem.ships.iter().map(|s| s.calls.len()).sum::<usize>();
-    let fixed = problem
-        .ports
-        .iter()
-        .map(|port| port.fixed.len())
-        .sum::<usize>();
-    if calls > MAX_VISITS || calls + fixed > 2 * MAX_VISITS || problem.ports.len() > 2 * MAX_VISITS
-    {
-        return;
-    }
-    let alternative_speeds = problem
+    let calls = problem
         .ships
         .iter()
-        .flat_map(|ship| &ship.sailing)
-        .map(|leg| leg.len() - 1)
+        .map(|ship| ship.calls.len())
         .sum::<usize>();
-    if alternative_speeds > MAX_COLUMNS {
+    let n = problem.ships.len();
+    if !dense_eligible(problem, calls) {
+        if n > 1 {
+            improve_neighborhoods(problem, incumbent, budget, LARGE_REPAIR_ATTEMPTS.min(n));
+        }
         return;
     }
     polish::improve(problem, incumbent, budget);
-    if calls >= 16 && problem.ships.len() >= 5 {
+    if calls >= 16 && n >= 5 {
         neighborhood::improve(problem, incumbent, budget);
-        improve_neighborhoods(problem, incumbent, budget, 3 * problem.ships.len());
+        improve_neighborhoods(problem, incumbent, budget, 3 * n);
     }
-    improve_relaxation(problem, incumbent, budget, u64::MAX);
+    let nodes = if calls > ORIGINAL_DENSE_VISITS {
+        EXTENDED_DENSE_NODES
+    } else {
+        u64::MAX
+    };
+    improve_relaxation(problem, incumbent, budget, nodes, true);
 }
 
 #[cfg(test)]
@@ -821,6 +926,36 @@ mod tests {
             delay_weight: 3.,
             late_weight: 5.,
         }
+    }
+
+    #[test]
+    fn large_instances_use_restricted_neighborhoods() {
+        let ships = 50;
+        let mut problem = instance(
+            (0..ships)
+                .map(|port| cargo(vec![call(port, 0., 3.)], vec![]))
+                .collect(),
+        );
+        problem.ports.resize(ships, problem.ports[0].clone());
+        let solution = Solution {
+            routes: (0..ships)
+                .map(|_| Route {
+                    visits: vec![Visit {
+                        position: 0.,
+                        start: 10.,
+                    }],
+                    speeds: vec![],
+                })
+                .collect(),
+        };
+        let score = check(&problem, &solution).unwrap();
+        let mut incumbent = Some((score, solution));
+        let mut budget = Budget::new(5., 50, 41);
+        improve(&problem, &mut incumbent, &mut budget);
+        let (improved, route) = incumbent.unwrap();
+        assert!(improved < score);
+        assert_eq!(check(&problem, &route), Ok(improved));
+        assert!(budget.moves() <= 50);
     }
 
     #[test]
@@ -887,6 +1022,7 @@ mod tests {
             &mut incumbent,
             &mut Budget::new(2., 50, 41),
             u64::MAX,
+            true,
         );
         let (score, solution) = incumbent.unwrap();
         assert_eq!(score, 4.);

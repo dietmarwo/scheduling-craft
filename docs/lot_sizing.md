@@ -70,8 +70,16 @@ model only rules out that particular setup path.
 If the fallback start still fails at trial 384 and at least 65,536 moves
 remain, instances with up to two machines, six items and twelve periods get
 one bounded setup-prefix beam (trace event 26 with phase 6), limited to one
-eighth of the remaining time and work. The beam proves nothing when it fails.
-Its only returned schedule is a full quantity solve that passed the checker.
+quarter of the remaining time and work. Partial paths only require a feasible
+quantity solution. Full paths optimize the quantity cost and pass the original
+checker. Construction stops at the first checked witness. Optimization can
+compare up to eight more final paths within the same share. Beam failure
+leaves feasibility unresolved.
+
+The improvement walk retains up to 16 quantity results for identical setup
+paths in the current problem. A hit costs one move. Interrupted solves and
+numerical failures do not enter the cache. New pivots retain their normal
+work charge. A different path or a new solve cannot use an old optimum.
 
 The constructor can revisit an early demand shortfall using an earlier
 period, a different machine or a setup carried over idle time. The cache
@@ -90,6 +98,7 @@ Trace entries are `[work, event, a, b]`. The preview contains the first
 | 24–25 | Tableau rows and columns, then phase I and II pivot counts |
 | 26–28 | Search phase, repair duplicate flag and checked gain |
 | 29–31 | Missing constructions and rejections, final trial and stop, cost bits and work since last gain |
+| 32 | Quantity cache hit, entry index and reserved zero |
 
 In the example, the short native probe remains a checked fallback while
 the main native search starts from the original seed. Only a separately

@@ -6,6 +6,7 @@ use super::{
 use std::collections::HashSet;
 
 const MAX_VESSELS: usize = 16;
+const MAX_BERTHS: usize = 16;
 const MAX_PROPOSALS: usize = 32_768;
 /// Each reopened group may spend this many moves.
 const REPAIR_GROUP_MOVES: u64 = 768;
@@ -346,7 +347,12 @@ impl Search<'_> {
             return Ok(());
         }
         if pending == 0 {
-            if let Some(yard) = super::assign_yard(self.problem, &self.placements, self.budget) {
+            if let Some((yard, _)) = minimum_yard(
+                self.problem,
+                &self.placements,
+                self.budget,
+                self.phase_limit,
+            ) {
                 let transport = self
                     .problem
                     .vessels
@@ -511,7 +517,12 @@ impl Search<'_> {
         if self.finished_vectors.contains(&berth_key) {
             return Ok(());
         }
-        let Some(yard) = super::assign_yard(self.problem, &self.placements, self.budget) else {
+        let Some((yard, _)) = minimum_yard(
+            self.problem,
+            &self.placements,
+            self.budget,
+            self.phase_limit,
+        ) else {
             return Ok(());
         };
         let mut transport = 0.;
@@ -543,9 +554,36 @@ impl Search<'_> {
         Ok(())
     }
 
-    fn berth_vectors(&mut self, remaining: u32, bound: f64, changes: usize) -> Result<(), String> {
+    fn berth_vectors(
+        &mut self,
+        mut remaining: u32,
+        mut bound: f64,
+        changes: usize,
+    ) -> Result<(), String> {
         if !self.tick() {
             return Ok(());
+        }
+        if changes == 0 && remaining != 0 {
+            // Every remaining vessel has a single allowed berth. Check that
+            // suffix in one pass without altering the parent branch's masks.
+            let mut mandatory = [0; MAX_BERTHS];
+            mandatory[..self.mandatory.len()].copy_from_slice(&self.mandatory);
+            while remaining != 0 {
+                let i = remaining.trailing_zeros() as usize;
+                remaining &= remaining - 1;
+                let berth = self.center[i];
+                let choice = self.domains[i]
+                    .berths
+                    .iter()
+                    .find(|a| a.berth == berth)
+                    .unwrap();
+                if choice.mandatory & mandatory[berth] != 0 {
+                    return Ok(());
+                }
+                mandatory[berth] |= choice.mandatory;
+                self.placements[i].berth = berth;
+                bound += choice.bound;
+            }
         }
         // Sum disjoint pairs to avoid charging any vessel's timing twice.
         let mut paired = remaining;
@@ -647,7 +685,7 @@ pub(super) fn improve(
 ) -> Result<(), String> {
     if p.vessels.len() > MAX_VESSELS
         || p.crane_capacity.len() > u128::BITS as usize
-        || p.unloading_distances.len() > 16
+        || p.unloading_distances.len() > MAX_BERTHS
         || p.loading_distances.len() > 128
         || !incumbent.0.is_finite()
         || budget.stopped()
@@ -655,7 +693,8 @@ pub(super) fn improve(
         return Ok(());
     }
 
-    let Some((yard, potentials)) = minimum_yard(p, &incumbent.1.placements, budget) else {
+    let Some((yard, potentials)) = minimum_yard(p, &incumbent.1.placements, budget, u64::MAX)
+    else {
         return Ok(());
     };
     let candidate = Solution {
@@ -723,6 +762,7 @@ pub(super) fn improve(
                 .count()
         })
         .collect();
+    let original_center = search.center.clone();
     for (berth, a) in search.center.iter_mut().zip(&search.incumbent.1.placements) {
         *berth = a.berth;
     }
@@ -733,6 +773,14 @@ pub(super) fn improve(
     }
     search.phase_limit = search.budget.moves().saturating_add(270_000);
     search.berth_vectors(remaining, 0., 4)?;
+    if original_center != search.center && !search.budget.stopped() {
+        // Preserve the construction center as well as the newer center.
+        // Completed berth vectors are already shared across both searches.
+        search.center = original_center;
+        let allowance = 20_000.min(search.budget.remaining_moves() / 8);
+        search.phase_limit = search.budget.moves().saturating_add(allowance);
+        search.berth_vectors(remaining, 0., 2)?;
+    }
     search.phase_limit = u64::MAX;
     search.berth_vectors(remaining, 0., p.vessels.len())
 }
@@ -825,17 +873,31 @@ mod tests {
         let base = check(&p, &warm).unwrap();
         let expected = brute_force(&p, &mut warm.clone(), 0);
         assert!(expected < base);
-        let mut traces = Vec::new();
-        for _ in 0..2 {
-            let mut best = (base, warm.clone());
-            let mut budget = Budget::new(5., 10_000, 41);
-            improve(&p, &mut best, &mut budget).unwrap();
-            assert_eq!(best.0, expected);
-            assert_eq!(check(&p, &best.1).unwrap(), expected);
-            assert!(budget.moves() < 10_000);
-            traces.push((budget.trace_hash(), budget.moves()));
+        // Hold the timing side of share_fits nonbinding for this trace test.
+        // Exercise both sides of the optional repair's move threshold.
+        for limit in [2_000, 10_000] {
+            let mut traces = Vec::new();
+            for _ in 0..2 {
+                let mut best = (base, warm.clone());
+                let mut budget = Budget::new(86_400., limit, 41);
+                improve(&p, &mut best, &mut budget).unwrap();
+                assert_eq!(best.0, expected);
+                assert_eq!(check(&p, &best.1).unwrap(), expected);
+                assert!(budget.moves() < limit);
+                traces.push((budget.trace_hash(), budget.moves()));
+            }
+            assert_eq!(traces[0], traces[1]);
         }
-        assert_eq!(traces[0], traces[1]);
+    }
+
+    #[test]
+    fn yard_assignment_respects_the_search_phase_move_cap() {
+        let (p, warm) = case();
+        let mut budget = Budget::new(5., 1_000, 41);
+        assert!(minimum_yard(&p, &warm.placements, &mut budget, 2).is_none());
+        assert_eq!(budget.moves(), 2);
+        assert!(minimum_yard(&p, &warm.placements, &mut budget, 5).is_some());
+        assert_eq!(budget.moves(), 5);
     }
 
     #[test]

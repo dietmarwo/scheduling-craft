@@ -107,7 +107,7 @@ impl Tableau {
     fn primal(&mut self, mut phase: Option<&mut Vec<f64>>, budget: &Budget) -> Option<()> {
         let rhs = self.nonbasic.len();
         for pivot in 0..PIVOT_LIMIT {
-            if pivot % 16 == 0 && budget.interrupted() {
+            if pivot.is_multiple_of(16) && budget.interrupted() {
                 return None;
             }
             let objective = phase.as_deref().unwrap_or(&self.objective);
@@ -154,7 +154,7 @@ impl Tableau {
         self.basic.push(self.next_slack);
         self.next_slack += 1;
         for pivot in 0..PIVOT_LIMIT {
-            if self.objective[rhs] <= cutoff || (pivot % 16 == 0 && budget.interrupted()) {
+            if self.objective[rhs] <= cutoff || (pivot.is_multiple_of(16) && budget.interrupted()) {
                 return None;
             }
             let leaving = (0..self.basic.len())

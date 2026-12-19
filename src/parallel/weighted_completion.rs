@@ -3,6 +3,8 @@ use crate::Budget;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
+const EXACT_PAIR_JOBS: usize = 15;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Problem {
@@ -302,7 +304,7 @@ fn repartition(
 ) -> bool {
     let mut jobs = schedule.schedule[left].clone();
     jobs.extend(&schedule.schedule[right]);
-    if !(2..=15).contains(&jobs.len()) {
+    if !(2..=EXACT_PAIR_JOBS).contains(&jobs.len()) {
         return false;
     }
     let size = 1usize << jobs.len();
@@ -500,18 +502,29 @@ pub fn solve(
     let mut seed = budget.seed();
     let pair_count = p.machines.saturating_mul(p.machines - 1) / 2;
     let tries = pair_count.min(256);
-    for round in 0..128 {
+    let rounds = match p.machines {
+        // The pair table cannot cover these instances. Try a few diversifying
+        // starts after the initial single-move and swap descent.
+        2 if (EXACT_PAIR_JOBS + 1..=64).contains(&p.weights.len()) => 9,
+        2 => 1,
+        _ => 128,
+    };
+    for round in 0..rounds {
         if budget.stopped() {
             break;
         }
         if round > 0 {
-            current.clone_from(&best);
-            if p.machines <= 2 {
+            if p.machines == 2 && !budget.tick() {
                 break;
             }
+            current.clone_from(&best);
             for _ in 0..3 {
                 let source = random(&mut seed) as usize % p.machines;
-                let target = random(&mut seed) as usize % p.machines;
+                let target = if p.machines == 2 {
+                    1 - source
+                } else {
+                    random(&mut seed) as usize % p.machines
+                };
                 if source == target || current.schedule[source].is_empty() {
                     continue;
                 }
@@ -623,6 +636,30 @@ mod tests {
     fn smith_order_handles_underflowing_cross_products() {
         assert_eq!(smith_cmp(1e-200, 1e-200, 2e-200, 3e-200), Ordering::Greater);
         assert_eq!(smith_cmp(2e-200, 3e-200, 1e-200, 1e-200), Ordering::Less);
+    }
+
+    #[test]
+    fn two_machine_restarts_escape_a_move_and_swap_minimum() {
+        let p = Problem {
+            machines: 2,
+            processing_times: [
+                55., 25., 49., 57., 27., 3., 17., 33., 32., 26., 59., 51., 54., 20., 31., 23.,
+            ]
+            .map(|duration| vec![duration, 2.0 * duration])
+            .to_vec(),
+            weights: vec![
+                19., 7., 17., 5., 10., 5., 4., 20., 9., 18., 23., 20., 5., 10., 4., 24.,
+            ],
+        };
+        let mut budget = Budget::new(2.0, 464, 41);
+        let first = solve(&p, None, &mut budget).unwrap().unwrap();
+        assert_eq!(budget.moves(), 464);
+        assert_eq!(check(&p, &first), Ok(30_001.0));
+
+        let improved = solve(&p, None, &mut Budget::new(2.0, 10_000, 41))
+            .unwrap()
+            .unwrap();
+        assert_eq!(check(&p, &improved), Ok(29_950.0));
     }
 
     #[test]

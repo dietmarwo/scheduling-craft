@@ -28,7 +28,8 @@ machine and can include empty machine lists.
 For a fixed assignment, the solver orders each machine by Smith's rule, with
 zero-duration jobs first. It compares assignment changes by the net change in
 weighted completion time. Small machine pairs can be repartitioned by enumerating
-complementary subsets. Larger pairs use job moves and exchanges. Tiny instances
+complementary subsets. Larger pairs use job moves and exchanges; with two
+machines and 16 to 64 jobs, up to eight bounded restarts follow. Tiny instances
 also use a budgeted enumeration over assignments. A checked incumbent can be
 passed as `initial` and search may return it when a limit is reached. The solver
 does not certify optimality.

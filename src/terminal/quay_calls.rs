@@ -548,61 +548,70 @@ fn random(state: &mut u64) -> u64 {
     bits ^ (bits >> 31)
 }
 
-pub fn solve(
+fn fixed_occupancy(p: &Problem) -> Vec<Vec<Occupation>> {
+    p.ports
+        .iter()
+        .map(|port| {
+            let mut blockers = port.fixed.clone();
+            blockers.sort_by(|a, b| a.start.total_cmp(&b.start));
+            blockers
+        })
+        .collect()
+}
+
+fn construct(
     p: &Problem,
-    initial: Option<&Solution>,
+    mut routes: Vec<Route>,
+    mut resources: Vec<Vec<Occupation>>,
+    mut order: Vec<(f64, usize)>,
+    interleaved: bool,
+    policy: BeamPolicy,
     budget: &mut Budget,
-) -> Result<Option<Solution>, String> {
-    validate(p)?;
-    let mut incumbent = initial
-        .map(|s| check(p, s).map(|v| (v, s.clone())))
-        .transpose()?;
-    // Cold starts may try a portfolio of alternative geometries (iterations 2 to 5).
-    #[cfg(feature = "quay-calls-search")]
-    let mut portfolio = initial.is_none() && !budget.construct_only();
-    #[cfg(not(feature = "quay-calls-search"))]
-    let portfolio = false;
-    let n = p.ships.len();
-    let mut state = budget.seed();
-    let mut iteration = 0;
-    let mut adaptation = 0;
-    let mut last_improvement = 0;
-    #[cfg(feature = "quay-calls-search")]
-    let mut starts = Vec::with_capacity(4);
-    while iteration - last_improvement < 1200 + 16 * n && budget.tick() {
-        let mut resources: Vec<_> = p
-            .ports
-            .iter()
-            .map(|port| {
-                let mut blockers = port.fixed.clone();
-                blockers.sort_by(|a, b| a.start.total_cmp(&b.start));
-                blockers
-            })
-            .collect();
-        let previous = incumbent.as_ref();
-        // Keep the default trajectory unless the portfolio's work cap fits in a
-        // small share of the remaining moves and time.
-        #[cfg(feature = "quay-calls-search")]
-        if portfolio && iteration == 2 {
-            portfolio = budget.share_fits(
-                search::PORTFOLIO_WORK,
-                search::PORTFOLIO_SHARE,
-                search::PORTFOLIO_SHARE,
-            );
+) -> Option<Solution> {
+    order.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if interleaved {
+        interleave(
+            p,
+            &order,
+            &mut routes,
+            &mut resources,
+            policy.sailing_bias,
+            budget,
+        )?;
+    } else {
+        for (_, i) in order {
+            let ship = &p.ships[i];
+            let route = insert_ship(
+                p,
+                ship,
+                &resources,
+                policy.width,
+                policy.sailing_bias,
+                budget,
+            )?;
+            add_route(p, ship, &route, &mut resources);
+            routes[i] = route;
         }
-        let diversify = portfolio && (2..6).contains(&iteration);
-        let sailing_bias = if diversify {
-            [0., 0., 1., -0.25, 2., -1.][iteration]
-        } else {
-            0.
-        };
-        let mut rebuild = (0..n).collect::<Vec<_>>();
-        let mut routes = if let Some((_, s)) =
-            previous.filter(|_| iteration != 1 && !diversify && iteration % 45 != 0)
-        {
+    }
+    Some(Solution { routes })
+}
+
+fn rebuild(
+    p: &Problem,
+    previous: Option<&Solution>,
+    iteration: usize,
+    adaptation: usize,
+    state: &mut u64,
+    budget: &mut Budget,
+) -> Option<Solution> {
+    let n = p.ships.len();
+    let mut resources = fixed_occupancy(p);
+    let mut rebuild = (0..n).collect::<Vec<_>>();
+    let routes =
+        if let Some(s) = previous.filter(|_| iteration != 1 && !iteration.is_multiple_of(45)) {
             let anchors = 1 + iteration % 3;
             let anchor_ship = (0..anchors)
-                .map(|_| random(&mut state) as usize % n)
+                .map(|_| random(state) as usize % n)
                 .map(|i| {
                     let penalties = p.ships[i]
                         .calls
@@ -615,7 +624,7 @@ pub fn solve(
                 .max_by(|a, b| a.1.total_cmp(&b.1))
                 .unwrap()
                 .0;
-            let anchor_call = random(&mut state) as usize % p.ships[anchor_ship].calls.len();
+            let anchor_call = random(state) as usize % p.ships[anchor_ship].calls.len();
             let port = p.ships[anchor_ship].calls[anchor_call].port;
             let start = s.routes[anchor_ship].visits[anchor_call].start;
             rebuild.sort_by_cached_key(|&i| {
@@ -628,10 +637,10 @@ pub fn solve(
                     .fold(f64::INFINITY, f64::min);
                 (
                     i != anchor_ship,
-                    (d as u64).saturating_add(random(&mut state) % 23),
+                    (d as u64).saturating_add(random(state) % 23),
                 )
             });
-            let count = 1 + random(&mut state) as usize % n.min(3 + adaptation);
+            let count = 1 + random(state) as usize % n.min(3 + adaptation);
             for &i in &rebuild[count..] {
                 add_route(p, &p.ships[i], &s.routes[i], &mut resources);
             }
@@ -640,51 +649,85 @@ pub fn solve(
         } else {
             vec![Route::default(); n]
         };
-        let mut order = rebuild
-            .into_iter()
-            .map(|i| {
-                let noise = if iteration <= 1 {
-                    0.
-                } else {
-                    (random(&mut state) % 650) as f64 / 10.
-                };
-                (p.ships[i].calls[0].earliest + noise, i)
-            })
-            .collect::<Vec<_>>();
-        if diversify {
-            for (priority, i) in &mut order {
-                let ship = &p.ships[*i];
-                *priority = match iteration {
-                    2 => ship.calls[0].expected_finish - ship.calls[0].minimum_handling,
-                    3 => -ship.length,
-                    4 => -ship.calls[0].earliest,
-                    _ => *priority,
-                };
-            }
-        }
-        order.sort_by(|a, b| a.0.total_cmp(&b.0));
-        if iteration % 5 == 1 || iteration == 4 && diversify {
-            if interleave(p, &order, &mut routes, &mut resources, sailing_bias, budget).is_none() {
-                return Ok(incumbent.map(|(_, s)| s));
-            }
-        } else {
-            let width = if iteration == 0 { 3 } else { 2 + iteration % 4 };
-            for (_, i) in order {
-                let ship = &p.ships[i];
-                let Some(route) = insert_ship(p, ship, &resources, width, sailing_bias, budget)
-                else {
-                    return Ok(incumbent.map(|(_, s)| s));
-                };
-                add_route(p, ship, &route, &mut resources);
-                routes[i] = route;
-            }
-        }
-        let candidate = Solution { routes };
-        let value = check(p, &candidate)?;
+    let order = rebuild
+        .into_iter()
+        .map(|i| {
+            let noise = if iteration <= 1 {
+                0.
+            } else {
+                (random(state) % 650) as f64 / 10.
+            };
+            (p.ships[i].calls[0].earliest + noise, i)
+        })
+        .collect::<Vec<_>>();
+    let width = if iteration == 0 { 3 } else { 2 + iteration % 4 };
+    construct(
+        p,
+        routes,
+        resources,
+        order,
+        iteration % 5 == 1,
+        BeamPolicy {
+            width,
+            sailing_bias: 0.,
+        },
+        budget,
+    )
+}
+
+#[cfg(feature = "quay-calls-search")]
+#[path = "quay_calls/restarts.rs"]
+mod restarts;
+
+fn stagnation_window(ships: usize) -> usize {
+    1200 + 16 * ships
+}
+
+pub fn solve(
+    p: &Problem,
+    initial: Option<&Solution>,
+    budget: &mut Budget,
+) -> Result<Option<Solution>, String> {
+    validate(p)?;
+    let mut incumbent = initial
+        .map(|s| check(p, s).map(|v| (v, s.clone())))
+        .transpose()?;
+    let n = p.ships.len();
+    let mut state = budget.seed();
+    let mut iteration = 0;
+    let mut adaptation = 0;
+    let mut last_improvement = 0;
+    #[cfg(feature = "quay-calls-search")]
+    let mut restart_attempted = initial.is_some() || budget.construct_only();
+    #[cfg(feature = "quay-calls-search")]
+    let mut alternative = None;
+    while iteration - last_improvement < stagnation_window(n) && budget.tick() {
         #[cfg(feature = "quay-calls-search")]
-        if diversify {
-            starts.push((value, candidate.clone()));
+        if !restart_attempted && iteration - last_improvement >= restarts::stagnation(n) {
+            restart_attempted = true;
+            alternative = restarts::run(p, incumbent.as_ref(), budget);
+            if alternative.as_ref().is_some_and(|(score, _)| *score == 0.) {
+                break;
+            }
         }
+        let previous = incumbent.as_ref();
+        let candidate = rebuild(
+            p,
+            previous.map(|(_, solution)| solution),
+            iteration,
+            adaptation,
+            &mut state,
+            budget,
+        );
+        let Some(candidate) = candidate else {
+            if budget.stopped() || (budget.construct_only() && iteration > 0) {
+                break;
+            }
+            adaptation = (adaptation + 1).min(10);
+            iteration += 1;
+            continue;
+        };
+        let value = check(p, &candidate)?;
         if previous.is_none_or(|(best, _)| value < *best - 1e-7) {
             budget.record(value);
             incumbent = Some((value, candidate));
@@ -692,41 +735,6 @@ pub fn solve(
             last_improvement = iteration;
         } else {
             adaptation = (adaptation + 1).min(10);
-        }
-        #[cfg(feature = "quay-calls-search")]
-        if diversify && iteration == 5 && value > 0. {
-            // Check the whole portfolio before any dense refinement. Keep the
-            // two lowest-cost starts, excluding identical routes.
-            starts.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let first = starts.remove(0);
-            let second = starts.drain(..).find(|(_, candidate)| {
-                candidate.routes.iter().zip(&first.1.routes).any(|(a, b)| {
-                    a.speeds != b.speeds
-                        || a.visits
-                            .iter()
-                            .zip(&b.visits)
-                            .any(|(a, b)| a.position != b.position || a.start != b.start)
-                })
-            });
-            // Dense refinement charges few moves for its work. Cap both starts
-            // at a share of the remaining time and moves.
-            budget.within_share(search::PORTFOLIO_SHARE, |budget| {
-                for candidate in std::iter::once(first).chain(second) {
-                    if budget.stopped() {
-                        break;
-                    }
-                    let (score, route) = search::polish_start(p, candidate, budget);
-                    if incumbent
-                        .as_ref()
-                        .is_none_or(|(best, _)| score < *best - 1e-7)
-                    {
-                        budget.record(score);
-                        incumbent = Some((score, route));
-                        adaptation = 0;
-                        last_improvement = iteration;
-                    }
-                }
-            });
         }
         if (budget.construct_only() && iteration > 0)
             || incumbent.as_ref().is_some_and(|(best, _)| *best == 0.)
@@ -736,7 +744,19 @@ pub fn solve(
         iteration += 1;
     }
     #[cfg(feature = "quay-calls-search")]
+    if let Some((score, candidate)) = alternative {
+        if incumbent
+            .as_ref()
+            .is_none_or(|(best, _)| score < *best - 1e-7)
+        {
+            incumbent = Some((score, candidate));
+        }
+    }
+    #[cfg(feature = "quay-calls-search")]
     if !budget.construct_only() && !budget.stopped() {
+        if initial.is_none() && incumbent.as_ref().is_none_or(|(score, _)| *score > 0.) {
+            restarts::replay(p, &mut incumbent, budget);
+        }
         search::improve(p, &mut incumbent, budget);
     }
     Ok(incumbent.map(|(_, s)| s))
@@ -745,6 +765,42 @@ pub fn solve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_construction_can_be_followed_by_a_feasible_order() {
+        let ship = |ideal_position, minimum_handling| Ship {
+            length: 50.,
+            calls: vec![Call {
+                port: 0,
+                ideal_position,
+                minimum_handling,
+                earliest: 0.,
+                expected_finish: 0.,
+                latest_finish: 0.,
+            }],
+            sailing: vec![],
+        };
+        let problem = Problem {
+            ports: vec![Port {
+                length: 100.,
+                fixed: vec![],
+            }],
+            ships: vec![ship(25., 1e308), ship(0., 8e307)],
+            position_factor: 0.01,
+            waiting_weight: 0.,
+            handling_weight: 1e-308,
+            delay_weight: 0.,
+            late_weight: 0.,
+        };
+        // Ship 0's preferred berth blocks both sides. Serial service then
+        // overflows the horizon, but ship 1 can berth first with room alongside.
+        let mut first = Budget::new(5., 3, 41);
+        assert!(solve(&problem, None, &mut first).unwrap().is_none());
+        let mut retry = Budget::new(5., 300, 41);
+        let solution = solve(&problem, None, &mut retry).unwrap().unwrap();
+        assert!((check(&problem, &solution).unwrap() - 2.05).abs() < 1e-8);
+        assert!(retry.moves() <= 300);
+    }
 
     #[test]
     fn rectangle_event_sweep_matches_quadratic_check_and_grid() {

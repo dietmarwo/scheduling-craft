@@ -1,9 +1,12 @@
-use super::{solve_quantities, Budget, Lot, MachineSchedule, Problem, Solution, StartFailure, EPS};
+use super::{
+    check, solve_quantities, Budget, Lot, MachineSchedule, Problem, Solution, StartFailure, EPS,
+};
 
 const BEAM_WIDTH: usize = 16;
 // Search a limited subset of visit orders. Beam exhaustion proves nothing.
 const MAX_VISITS: usize = 3;
 const MAX_NEW_PREFIXES: usize = 256;
+const EXTRA_FINAL_PATHS: usize = 8;
 
 #[derive(Clone)]
 struct Prefix {
@@ -29,7 +32,9 @@ pub(in crate::project::lot_sizing) fn recover(
     if p.machines.len() > 2 || p.demands.len() > 6 || p.demands[0].len() > 12 {
         return Err(StartFailure::SizeGuard);
     }
-    budget.within_share(8, |budget| beam(p, budget))
+    // Recovery runs only after earlier construction failed. Give it more room
+    // before feasibility, then bound the number of alternatives after a witness.
+    budget.within_share(4, |budget| beam(p, budget))
 }
 
 fn beam(p: &Problem, budget: &mut Budget) -> Result<Solution, StartFailure> {
@@ -90,7 +95,19 @@ fn beam(p: &Problem, budget: &mut Budget) -> Result<Solution, StartFailure> {
         }
         pool.sort_by(|a, b| a.score.total_cmp(&b.score));
         prefixes.clear();
+        let mut best = None;
+        let mut best_cost = f64::INFINITY;
+        let mut extra = 0;
         for prefix in pool.into_iter().take(MAX_NEW_PREFIXES) {
+            if best.is_some() {
+                if extra == EXTRA_FINAL_PATHS || best_cost <= EPS || budget.stopped() {
+                    break;
+                }
+                if prefix.setup_cost >= best_cost {
+                    continue;
+                }
+                extra += 1;
+            }
             let relaxed = (t + 1 < horizon).then_some(due.as_slice());
             let result = solve_quantities(p, &prefix.route, t + 1, relaxed, budget);
             budget.decision(
@@ -99,7 +116,20 @@ fn beam(p: &Problem, budget: &mut Budget) -> Result<Solution, StartFailure> {
                 0,
             );
             match result {
-                Ok(solution) if t + 1 == horizon => return Ok(solution),
+                Ok(solution) if t + 1 == horizon => {
+                    // Never let a rejected alternative discard an earlier witness.
+                    let Ok(cost) = check(p, &solution) else {
+                        continue;
+                    };
+                    if budget.construct_only() {
+                        return Ok(solution);
+                    }
+                    if cost + EPS < best_cost {
+                        budget.record(cost);
+                        best_cost = cost;
+                        best = Some(solution);
+                    }
+                }
                 Ok(_) => {
                     prefixes.push(prefix);
                     if prefixes.len() == BEAM_WIDTH {
@@ -111,8 +141,11 @@ fn beam(p: &Problem, budget: &mut Budget) -> Result<Solution, StartFailure> {
                     | StartFailure::SetupPathsExhausted
                     | StartFailure::Numerical,
                 ) => {}
-                Err(reason) => return Err(reason),
+                Err(reason) => return best.ok_or(reason),
             }
+        }
+        if let Some(solution) = best {
+            return Ok(solution);
         }
         if prefixes.is_empty() {
             break;
@@ -289,6 +322,35 @@ impl<'a> Extension<'a> {
 mod tests {
     use super::*;
     use crate::project::lot_sizing::{check, Machine, Period};
+
+    #[test]
+    fn recovery_can_compare_setup_and_inventory_costs_after_first_witness() {
+        let p = Problem {
+            demands: vec![vec![0.0, 1.0], vec![1.0, 0.0]],
+            holding_costs: vec![10.0, 0.0],
+            minimum_lots: vec![0.0, 0.0],
+            production_limits: vec![vec![1.0, 1.0], vec![1.0, 0.0]],
+            machines: vec![Machine {
+                periods: vec![
+                    Period {
+                        capacity: 2.0,
+                        processing_times: vec![1.0; 2],
+                        setup_limits: vec![1; 2],
+                    };
+                    2
+                ],
+                setup_times: vec![vec![0.0; 2]; 2],
+                setup_costs: vec![vec![0.0, 1.0], vec![3.0, 0.0]],
+            }],
+        };
+        let mut construction = Budget::new(5.0, 4096, 41).construction();
+        let first = recover(&p, &mut construction).unwrap();
+        assert_eq!(check(&p, &first).unwrap(), 11.0);
+        let mut search = Budget::new(5.0, 4096, 41);
+        let best = recover(&p, &mut search).unwrap();
+        assert_eq!(check(&p, &best).unwrap(), 3.0);
+        assert!(search.moves() <= 4096 / 4);
+    }
 
     #[test]
     fn beam_carries_an_unfinished_minimum_into_the_next_period() {

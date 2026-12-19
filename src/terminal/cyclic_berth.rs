@@ -358,13 +358,14 @@ fn assign_yard(
     placements: &[Placement],
     budget: &mut Budget,
 ) -> Option<Vec<Vec<usize>>> {
-    minimum_yard(p, placements, budget).map(|(yard, _)| yard)
+    minimum_yard(p, placements, budget, u64::MAX).map(|(yard, _)| yard)
 }
 
 fn minimum_yard(
     p: &Problem,
     placements: &[Placement],
     budget: &mut Budget,
+    phase_limit: u64,
 ) -> Option<(Vec<Vec<usize>>, Vec<f64>)> {
     let mut vessels = Vec::new();
     let mut costs = Vec::new();
@@ -388,7 +389,7 @@ fn minimum_yard(
     let mut owner = vec![0; m + 1];
     let mut predecessor = vec![0; m + 1];
     for row in 1..=vessels.len() {
-        if !budget.tick() {
+        if budget.moves() >= phase_limit || !budget.tick() {
             return None;
         }
         owner[0] = row;

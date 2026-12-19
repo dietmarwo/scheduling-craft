@@ -760,6 +760,8 @@ pub fn solve(
     #[cfg(feature = "lot-sizing-search")]
     let mut reoptimize = false;
     #[cfg(feature = "lot-sizing-search")]
+    let mut quantity_cache = search::QuantityCache::new(p);
+    #[cfg(feature = "lot-sizing-search")]
     let stop_on_stall = p.demands.len() == 2
         && matches!(p.machines.as_slice(), [machine]
             if (3..=4).contains(&machine.periods.len())
@@ -932,7 +934,7 @@ pub fn solve(
             // Preserve the ordinary restart trajectory, including local LP
             // improvements to a working path even before it beats the incumbent.
             let replacement = budget
-                .within_share(8, |budget| search::quantities(p, &candidate, budget))
+                .within_share(8, |budget| quantity_cache.solve(&candidate, budget))
                 .ok()
                 .filter(|opt| {
                     evaluate(opt).is_ok_and(|cost| {
@@ -1304,6 +1306,40 @@ mod tests {
         assert!(matches!(
             search::quantities(&p, &path, &mut budget),
             Err(search::StartFailure::QuantityInfeasible)
+        ));
+    }
+
+    #[cfg(feature = "lot-sizing-search")]
+    #[test]
+    fn repeated_setup_paths_reuse_checked_quantities_within_budget() {
+        let mut p = example();
+        p.machines[0].periods[0].capacity = 1.75;
+        let mut path = Solution {
+            machines: vec![MachineSchedule {
+                initial_item: 0,
+                periods: vec![
+                    vec![Lot {
+                        item: 1,
+                        quantity: 0.0,
+                    }],
+                    Vec::new(),
+                ],
+            }],
+        };
+        let mut cache = search::QuantityCache::new(&p);
+        let mut cold = Budget::new(1.0, 100, 7);
+        let original = cache.solve(&path, &mut cold).unwrap();
+        path.machines[0].periods[0].push(Lot {
+            item: 1,
+            quantity: 0.75,
+        });
+        let mut warm = Budget::new(1.0, 1, 7);
+        let reused = cache.solve(&path, &mut warm).unwrap();
+        assert_eq!(warm.moves(), 1);
+        assert_eq!(check(&p, &reused).unwrap(), check(&p, &original).unwrap());
+        assert!(matches!(
+            cache.solve(&path, &mut warm),
+            Err(search::StartFailure::WorkLimit)
         ));
     }
 

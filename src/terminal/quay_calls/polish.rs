@@ -69,11 +69,9 @@ pub(super) fn improve(
 
     let mut alternatives = Vec::new();
     for port in &model.rectangles {
+        let fixed = port.partition_point(|rectangle| rectangle.fixed);
         for (i, a) in port.iter().enumerate() {
-            for b in &port[i + 1..] {
-                if a.fixed && b.fixed {
-                    continue;
-                }
+            for b in &port[(i + 1).max(fixed)..] {
                 let mut choices = [
                     (&a.right, &b.left),
                     (&b.right, &a.left),

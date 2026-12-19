@@ -7,9 +7,10 @@ use crate::Budget;
 const TOLERANCE: f64 = 1e-10;
 const PIVOT_LIMIT: usize = 2048;
 
-pub(super) fn maximize(
-    mut constraints: Vec<(Vec<f64>, f64)>,
+pub(super) fn solve(
+    constraints: Vec<(Vec<f64>, f64)>,
     objective: &[f64],
+    optimize: bool,
     budget: &mut Budget,
 ) -> Result<Vec<f64>, StartFailure> {
     let rows = constraints.len();
@@ -20,7 +21,7 @@ pub(super) fn maximize(
     let mut basic: Vec<_> = (columns..auxiliary).collect();
     let mut nonbasic: Vec<_> = (0..columns).chain([auxiliary]).collect();
     let mut tableau = Vec::with_capacity(rows + 2);
-    for (coefficients, bound) in &mut constraints {
+    for (coefficients, bound) in &constraints {
         // Normalize for the pivot tolerance, without changing the feasible set.
         if !bound.is_finite() || coefficients.iter().any(|value| !value.is_finite()) {
             return Err(StartFailure::Numerical);
@@ -77,8 +78,10 @@ pub(super) fn maximize(
             }
         }
     }
-    lp.phase = 1;
-    lp.optimize(rows, Some(auxiliary))?;
+    if optimize {
+        lp.phase = 1;
+        lp.optimize(rows, Some(auxiliary))?;
+    }
     let mut solution = vec![0.0; columns];
     for (row, &variable) in lp.basic.iter().enumerate() {
         if variable < columns {
@@ -179,10 +182,28 @@ mod tests {
     #[test]
     fn simplex_cannot_pivot_after_scoped_work_is_spent() {
         let mut budget = Budget::new(60.0, 8, 0);
-        let result =
-            budget.within_share(8, |local| maximize(vec![(vec![-1.0], -1.0)], &[0.0], local));
+        let result = budget.within_share(8, |local| {
+            solve(vec![(vec![-1.0], -1.0)], &[0.0], true, local)
+        });
         assert_eq!(result, Err(StartFailure::WorkLimit));
         assert_eq!(budget.moves(), 1);
         assert!(budget.tick());
+    }
+
+    #[test]
+    fn feasibility_can_skip_the_holding_cost_pivots() {
+        let constraints = vec![(vec![-1.0, -1.0], -1.0), (vec![1.0, 1.0], 1.0)];
+        let mut feasible_budget = Budget::new(60.0, 8, 0);
+        let mut optimal_budget = Budget::new(60.0, 8, 0);
+        let feasible = solve(
+            constraints.clone(),
+            &[-1.0, 0.0],
+            false,
+            &mut feasible_budget,
+        );
+        let optimal = solve(constraints, &[-1.0, 0.0], true, &mut optimal_budget);
+        assert_eq!(feasible.unwrap(), vec![1.0, 0.0]);
+        assert_eq!(optimal.unwrap(), vec![0.0, 1.0]);
+        assert!(feasible_budget.moves() < optimal_budget.moves());
     }
 }
