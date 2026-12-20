@@ -71,4 +71,14 @@ token.cancel()
 worker.join(timeout=20)
 assert not worker.is_alive(), "cancellation did not stop the search"
 
+# Since 0.5.0: shuttle.prepare exists, and the optional flow modules import
+# without loading HiGHS.
+import sys
+from scheduling_craft import shuttle
+assert callable(shuttle.prepare)
+had_highspy = "highspy" in sys.modules
+import scheduling_craft.shuttle_flow  # noqa: F401
+import scheduling_craft.shuttle_hybrid  # noqa: F401
+assert had_highspy or "highspy" not in sys.modules, "importing shuttle_flow loaded highspy"
+
 print(f"scheduling-craft {sc.__version__} from {installed.parent}: ok")

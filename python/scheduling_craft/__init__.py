@@ -12,8 +12,8 @@ from . import _native, energy, parallel, project, roster, shop, transit, scenari
 from . import shuttle as shuttle
 from ._native import Cancellation as Cancellation
 
-__version__ = "0.4.0"
-_NATIVE_VERSION = "0.4.0"
+__version__ = "0.5.0"
+_NATIVE_VERSION = "0.5.0"
 if _native.__version__ != _NATIVE_VERSION:
     raise ImportError(f"Stale scheduling-craft extension {_native.__version__}. "
                       "Reinstall the matching wheel.")
