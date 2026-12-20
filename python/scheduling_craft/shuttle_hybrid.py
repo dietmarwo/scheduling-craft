@@ -1,4 +1,8 @@
-"""Opt-in HiGHS construction and optimization for fixed-route shuttle fleets."""
+"""Experimental opt-in HiGHS construction and optimization for shuttle fleets.
+
+Not a replacement for :func:`scheduling_craft.shuttle.solve`, which remains the
+recommended solver; see ``docs/shuttle-hybrid.md`` for its measured limits.
+"""
 
 from __future__ import annotations
 

@@ -1,5 +1,14 @@
 # HiGHS shuttle search
 
+**Experimental.** This module is not a replacement for `shuttle.solve`, which
+remains the recommended solver, and its interface may change. In development
+tests on seven larger archived cases with a 60 second limit it did not lower
+cost against an established tuned pipeline (it cost more on all three cases
+where both returned clean answers), several runs were stopped by a hard wall
+limit, and the full flow LP and MIP reached their time limits on the largest
+models. Its wave construction found no plan for 5 of 41 generated
+near-saturated cases. Nothing in the package calls it unless you do.
+
 `shuttle_hybrid.solve` accepts the same instance and checked `initial` plan as the shuttle solver. Install the `mip` extra for the HiGHS flow stages. The solver uses the available Python shuttle search when HiGHS cannot be imported.
 
 ```python
@@ -16,4 +25,4 @@ When a shuttle fleet has little spare capacity, the solver first tries grids of 
 
 The full search uses the certified vehicle-flow LP for a bound and the checked construction to start a HiGHS MIP. A restricted MIP on the positive support of the LP is a second source of a starting plan for the existing shuttle search. The result keeps the least expensive plan that passes `shuttle.evaluate`. The lower bound comes from nonnegativity or the certified flow relaxation. Grid restrictions and rounding are used only to obtain feasible plans.
 
-HiGHS runs with one thread. Time limits are cooperative, and solver setup or a backend call can exhaust its allocation. Allow time outside the solve call for process startup and answer publication. Some HiGHS and OR-Tools builds supply incompatible native libraries. The hybrid search loads HiGHS first so that its flow stages can still run when the original shuttle solver's optional CP-SAT backend cannot be imported in the same process.
+HiGHS runs with one thread. Time limits are cooperative, and solver setup or a backend call can exhaust its allocation. Allow time outside the solve call for process startup and answer publication. Some HiGHS and OR-Tools builds supply incompatible native libraries. The hybrid search loads HiGHS first so that its flow stages can still run when the original shuttle solver's optional CP-SAT backend cannot be imported in the same process. With such builds, calling it disables the CP-SAT stages of later `shuttle.solve` calls in that process; run it in a separate process if you rely on them.

@@ -41,6 +41,9 @@ Preparing a model uses NumPy and SciPy. Solving uses HiGHS with one thread.
 For LP certificates, install LP-IP-Craft alongside the `mip` extra.
 In a process with other HiGHS calls, configure the first HiGHS solve with one
 thread so the shared scheduler matches the shuttle flow configuration.
+Some highspy and OR-Tools builds cannot both be loaded into one process.
+There, `shuttle_flow` cannot be used after CP-SAT was imported, and
+`shuttle.solve` skips its CP-SAT stages after highspy was imported.
 
 ```python
 from scheduling_craft import shuttle_flow

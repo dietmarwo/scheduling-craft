@@ -1,13 +1,28 @@
 """Tests of the opt-in shuttle flow and its model reductions."""
 
+import importlib
+
 import pytest
 
 from scheduling_craft import shuttle, shuttle_flow
 
 
+def optional(name):
+    """Skip, not error, when a backend is missing or cannot load in this process.
+
+    Some highspy and OR-Tools wheels ship incompatible HiGHS libraries, so the
+    second one imported raises ImportError (not ModuleNotFoundError), which
+    pytest.importorskip no longer turns into a skip.
+    """
+    try:
+        return importlib.import_module(name)
+    except ImportError as error:
+        pytest.skip(f"{name} cannot be imported in this process: {str(error)[:160]}")
+
+
 @pytest.fixture(autouse=True)
 def highs():
-    return pytest.importorskip("highspy")
+    return optional("highspy")
 
 
 @pytest.fixture
@@ -30,7 +45,7 @@ def sample():
 
 @pytest.mark.parametrize("reduction", ["safe", "none"])
 def test_public_sample(sample, reduction):
-    pytest.importorskip("lp_ip_craft")
+    optional("lp_ip_craft")
     model = shuttle_flow.build(sample, seconds=5, reduction=reduction)
     result = shuttle_flow.solve(model, seconds=5)
     assert result.status == "optimal"
@@ -78,7 +93,7 @@ def test_start_mapping_and_simultaneous_nonempty_trips():
 
 
 def test_coarse_and_restricted_bounds(sample):
-    pytest.importorskip("lp_ip_craft")
+    optional("lp_ip_craft")
     coarse = shuttle_flow.build(sample, seconds=5, time_step=8)
     result = shuttle_flow.relax(coarse, seconds=5, method="dual")
     assert result.lower_bound == 8
@@ -96,7 +111,7 @@ def test_coarse_and_restricted_bounds(sample):
 
 
 def test_duration_projection(sample):
-    pytest.importorskip("lp_ip_craft")
+    optional("lp_ip_craft")
     model = shuttle_flow.build(sample, seconds=5, group_routes=True)
     exact = shuttle_flow.build(sample, seconds=5)
     assert model.columns < exact.columns
@@ -116,7 +131,7 @@ def test_infeasibility_and_zero_time(sample):
 
 
 def test_certificate_repairs_wrong_sign_on_one_sided_rows(sample, monkeypatch):
-    lp = pytest.importorskip("lp_ip_craft")
+    lp = optional("lp_ip_craft")
     import numpy as np
 
     model = shuttle_flow.build(sample, seconds=5)
@@ -133,3 +148,38 @@ def test_certificate_repairs_wrong_sign_on_one_sided_rows(sample, monkeypatch):
     answer = shuttle_flow.relax(model, seconds=5, method="dual")
     assert observed and answer.certificate == "finite"
     assert answer.lower_bound <= 14
+
+
+# Tiny cases whose optima come from an independent exhaustive search over all
+# integer departure minutes. They cover a binding capacity, the last departure,
+# route dominance with a reordered stop list and the trip-count pruning.
+EXHAUSTIVE = [
+    (17, dict(fleet_size=2, capacity=1, last_departure=6, wait_weight=1, ride_weight=2,
+              arrivals=[dict(time=1, counts=[1, 2])],
+              routes=[dict(stops=[1, 0], ride_times=[1, 4], duration=5)])),
+    (3, dict(fleet_size=2, capacity=1, last_departure=4, wait_weight=0, ride_weight=1,
+             arrivals=[dict(time=3, counts=[1, 3])],
+             routes=[dict(stops=[0, 1], ride_times=[6, 6], duration=6),
+                     dict(stops=[0, 1], ride_times=[0, 1], duration=1),
+                     dict(stops=[1, 0], ride_times=[5, 0], duration=5)])),
+    (12006, dict(fleet_size=1, capacity=3, last_departure=8, wait_weight=1, ride_weight=1000,
+                 arrivals=[dict(time=4, counts=[3, 3])],
+                 routes=[dict(stops=[0], ride_times=[3], duration=5),
+                         dict(stops=[1], ride_times=[1], duration=2),
+                         dict(stops=[0, 1], ride_times=[4, 1], duration=5)])),
+    (18, dict(fleet_size=1, capacity=4, last_departure=2, wait_weight=0, ride_weight=2,
+              arrivals=[dict(time=1, counts=[3])],
+              routes=[dict(stops=[0], ride_times=[3], duration=3)])),
+]
+
+
+@pytest.mark.parametrize("optimum,instance", EXHAUSTIVE)
+def test_exhaustive_optima_and_bounds(optimum, instance):
+    for reduction in ("safe", "none"):
+        result = shuttle_flow.solve(shuttle_flow.build(instance, 5, reduction=reduction), 5)
+        assert result.status == "optimal"
+        assert shuttle.evaluate(instance, result.solution) == optimum
+    for time_step in (1, 2, 3):
+        for group_routes in (False, True):
+            model = shuttle_flow.build(instance, 5, time_step=time_step, group_routes=group_routes)
+            assert shuttle_flow.relax(model, 5).lower_bound <= optimum
