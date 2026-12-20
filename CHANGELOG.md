@@ -9,6 +9,11 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 
 ### Added
 
+- [Shuttle flow](docs/shuttle.md) provides an optional single-threaded
+  HiGHS vehicle-flow model with global lower bounds and checked MIP starts.
+  The [hybrid](docs/shuttle-hybrid.md) combines wave construction, a flow
+  solve and LP rounding with the existing search.
+
 - `shuttle.solve` accepts a checked start plan as the keyword argument
   `initial`. An invalid plan raises `ValueError`; a valid one is returned if
   search finds nothing better, also with a zero time limit or when the

@@ -31,7 +31,9 @@ class _Route:
     duration: int
 
 
-class _Case:
+class ShuttleCase:
+    """Normalized instance data and replay helpers for shuttle model builders."""
+
     def __init__(self, data):
         try:
             self.fleet = _integer(data["fleet_size"], "fleet_size")
@@ -160,9 +162,22 @@ class _Case:
         return dict(trips=trips, objective_value=cost)
 
 
+_Case = ShuttleCase
+
+
 def evaluate(instance: dict, solution: Plan) -> int:
     """Validate fleet, releases, capacity and objective, then return weighted cost."""
     return _Case(instance).evaluate(solution)
+
+
+def prepare(instance: dict) -> ShuttleCase:
+    """Return validated routes, release queues and cost helpers for model builders.
+
+    Routes retain their input indices. The ``total`` and ``releases`` mappings
+    cover stops with demand, and ``active`` lists the (position, stop, ride time)
+    of those stops on each useful route. Treat the returned data as read-only.
+    """
+    return ShuttleCase(instance)
 
 
 def _greedy(case, deadline, duration_weight, ride_weight, hold, noise, rng):
