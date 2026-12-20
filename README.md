@@ -59,6 +59,16 @@ The Python [shuttle dispatch solver](docs/shuttle.md), new in 0.4.0, handles
 catalogue routes, passenger releases and reusable vehicles. It can use the
 optional **cp** extra.
 
+0.5.0 lets the shuttle solver start from a checked plan (`initial=`) and adds
+recovery steps, so more near-saturated feasible instances get a plan; `None`
+remains possible. With the **mip** extra, `scheduling_craft.shuttle_flow`
+adds a vehicle-flow model with lower bounds and checked MIP starts. The
+[hybrid](docs/shuttle-hybrid.md) in `scheduling_craft.shuttle_hybrid` is
+experimental; `shuttle.solve` remains the recommended solver. Some highspy and
+OR-Tools builds cannot both be loaded into one process: on such installations,
+calling the flow modules makes CP-SAT unavailable to later `shuttle.solve`
+calls in that process.
+
 Install the **mip** extra for these research entry points. Network models use the functions in their guides. They have no entry in the native CLI. Robust appointments also offers a native witness validator.
 
 | Model | Guide | Example |
@@ -78,7 +88,7 @@ Prebuilt wheels on [PyPI](https://pypi.org/project/scheduling-craft/) cover CPyt
 python -m pip install scheduling-craft
 ```
 
-Pin the version (`scheduling-craft==0.4.0`) for reproducible runs; the API can still change before 1.0. To build from the repository root instead, use CPython 3.10 or newer, a C linker and recent stable Rust (tested with 1.90 and 1.97):
+Pin the version (`scheduling-craft==0.5.0`) for reproducible runs; the API can still change before 1.0. To build from the repository root instead, use CPython 3.10 or newer, a C linker and recent stable Rust (tested with 1.90 and 1.97):
 
 ```sh
 python -m pip install .

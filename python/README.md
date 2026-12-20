@@ -23,6 +23,9 @@ Time-only limits are not affected by that change.
 five models in default builds too, so fixed-work results can differ from
 0.3.0. See the changelog.
 
+0.5.0 changes only Python code; native search results are the same as in
+0.4.0.
+
 
 ## Install
 
@@ -56,6 +59,16 @@ Since 0.4.0 the separate Python `scheduling_craft.shuttle` solver handles
 catalogue routes, passenger releases and reusable vehicles. The **cp** extra
 enables optional CP-SAT improvement. See the
 [guide](https://github.com/dietmarwo/scheduling-craft/blob/main/docs/shuttle.md).
+
+0.5.0 lets `shuttle.solve` start from a checked plan (`initial=`) and adds
+recovery steps, so more near-saturated feasible instances get a plan; `None`
+remains possible. With the **mip** extra, `scheduling_craft.shuttle_flow` adds
+a vehicle-flow model with lower bounds and checked MIP starts. The
+[hybrid](https://github.com/dietmarwo/scheduling-craft/blob/main/docs/shuttle-hybrid.md)
+in `scheduling_craft.shuttle_hybrid` is experimental; `shuttle.solve` remains
+the recommended solver. Some highspy and OR-Tools builds cannot both be loaded
+into one process: on such installations, calling the flow modules makes CP-SAT
+unavailable to later `shuttle.solve` calls in that process.
 
 | Family | Models |
 |---|---|

@@ -7,16 +7,27 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-20
+
+Start plans and recovery steps for the Python shuttle solver, and an optional
+time-indexed vehicle-flow model with lower bounds on the `mip` extra. Only
+Python code changed; the native searches and their results are the same as in
+0.4.0.
+
 ### Added
 
-- [Shuttle flow](docs/shuttle.md) provides an optional single-threaded
-  HiGHS vehicle-flow model with global lower bounds and checked MIP starts.
-  The experimental [hybrid](docs/shuttle-hybrid.md) combines wave
-  construction, a flow solve and LP rounding with the existing search. It did
-  not beat the existing approach on cost in development tests and its
-  construction misses some near-saturated cases; `shuttle.solve` is unchanged
-  and remains the recommended solver.
-
+- `scheduling_craft.shuttle_flow`: an optional single-threaded HiGHS
+  time-indexed vehicle-flow model with global lower bounds and checked MIP
+  starts. It needs the `mip` extra; with LP-IP-Craft installed as well, the
+  LP bound is certified by an outward-rounded dual bound. See
+  [the guide](docs/shuttle.md).
+- `shuttle.prepare` returns a validated `ShuttleCase` with routes, release
+  queues and cost helpers for model builders.
+- Experimental: `scheduling_craft.shuttle_hybrid` combines wave construction,
+  a flow solve and LP rounding with the existing search. It did not beat the
+  existing approach on cost in development tests and its construction missed
+  5 of 41 near-saturated cases; `shuttle.solve` remains the recommended
+  solver. See [its notes](docs/shuttle-hybrid.md).
 - `shuttle.solve` accepts a checked start plan as the keyword argument
   `initial`. An invalid plan raises `ValueError`; a valid one is returned if
   search finds nothing better, also with a zero time limit or when the
@@ -36,6 +47,12 @@ version (`0.1.0a4` = `0.1.0-alpha.4`).
   makes a call return about 0.1 s late.
 - The optional lot-sizing warm-start example keeps its checked incumbent when
   the final native improvement raises or returns a rejected schedule.
+
+### Known weaknesses
+
+- Some highspy and OR-Tools builds cannot both be loaded into one process.
+  With such builds, calling the flow modules makes CP-SAT unavailable to later
+  `shuttle.solve` calls in that process; run them in a separate process.
 
 ## [0.4.0] - 2026-12-19
 
@@ -418,6 +435,7 @@ package is published on PyPI; the Rust crate is not published on crates.io.
 - `scheduling_craft.__version__` reports the PyPI version (`0.1.0a4`). The
   import check against the extension's Cargo version is unchanged.
 
+[0.5.0]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.5.0
 [0.4.0]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.4.0
 [0.3.0]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.3.0
 [0.2.0]: https://github.com/dietmarwo/scheduling-craft/releases/tag/v0.2.0
